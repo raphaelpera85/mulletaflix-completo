@@ -31,6 +31,7 @@ namespace MulletaFlix.Server.Implementations.Item;
 public class ItemPersistenceService : IItemPersistenceService
 {
     internal static readonly IEqualityComparer<(ItemValueType MagicNumber, string Value)> ItemValueKeyComparer = new ItemValueKeyEqualityComparer();
+    private const int DeleteBatchSize = 1000;
     private static readonly SemaphoreSlim[] _updateOrInsertLocks = Enumerable.Range(0, 16).Select(_ => new SemaphoreSlim(1, 1)).ToArray();
 
     internal static SemaphoreSlim GetItemPersistenceLock(Guid itemId) => _updateOrInsertLocks[itemId.GetHashCode() & 15];
@@ -173,99 +174,96 @@ public class ItemPersistenceService : IItemPersistenceService
             affectedIds.Add(id);
         }
 
-        var extraIds = context.BaseItems
-            .Where(e => e.OwnerId.HasValue)
-            .WhereOneOrMany(affectedIds.ToList(), e => e.OwnerId!.Value)
-            .Select(e => e.Id)
-            .ToArray();
-        affectedIds.UnionWith(extraIds);
-        return affectedIds;
-    }
-
-    private int[] DeleteItemsUnderLocks(IReadOnlyList<Guid> ids, HashSet<int> heldLockIndices)
-    {
-        using var context = _dbProvider.CreateDbContext();
-        using var databaseLock = ItemPersistenceDatabaseLock.Acquire(
-            context.Database,
-            heldLockIndices.Order().ToArray(),
-            _logger,
-            CancellationToken.None);
-        using var transaction = context.Database.BeginTransaction();
-
-        var date = (DateTime?)DateTime.UtcNow;
-        var relatedItems = GetItemsAffectedByDelete(context, ids).ToArray();
-        var missingLockIndices = GetMissingItemPersistenceLockIndices(relatedItems, heldLockIndices);
-        if (missingLockIndices.Length > 0)
+        var ownerIdsToCheck = new HashSet<Guid>(descendantIds);
+        while (ownerIdsToCheck.Count > 0)
         {
-            return missingLockIndices;
+            var ownedItemIds = GetItemIdsOwnedBy(context, ownerIdsToCheck);
+            ownedItemIds.ExceptWith(descendantIds);
+            descendantIds.UnionWith(ownedItemIds);
+            ownerIdsToCheck = ownedItemIds;
         }
 
-        // Achado P1 / DeleteItem: chunk deletions in batches of 1,000 to avoid inlining tens
-        // of thousands of GUIDs in a single query (which can generate ~65MB SQL bursts and
-        // hit max_allowed_packet or transaction limits).
-        const int DeleteBatchSize = 1000;
+        var relatedItems = descendantIds.ToArray();
+
+        // OwnerId uses NoAction; clear references inside the deletion set before chunk order can delete a parent first.
+        foreach (var ownerIdChunk in relatedItems.Chunk(DeleteBatchSize))
+        {
+            context.BaseItems
+                .Where(e => e.OwnerId.HasValue)
+                .WhereOneOrMany(ownerIdChunk, e => e.OwnerId!.Value)
+                .ExecuteUpdate(e => e.SetProperty(item => item.OwnerId, (Guid?)null));
+        }
+
+        // Migrate every UserData batch before deleting any BaseItem; ParentId cascades can
+        // otherwise remove later batches before their retention rows reach PlaceholderId.
         for (var offset = 0; offset < relatedItems.Length; offset += DeleteBatchSize)
         {
             var chunk = relatedItems.Length <= DeleteBatchSize
                 ? relatedItems
                 : relatedItems.Skip(offset).Take(DeleteBatchSize).ToArray();
 
-            // Deleting BaseItems cascades their people maps, so retain the person ids first.
-            var personIds = context.PeopleBaseItemMap.WhereOneOrMany(chunk, e => e.ItemId)
-                .Select(mapping => mapping.PeopleId)
-                .Distinct()
-                .ToArray();
-
-            // When batch-deleting, multiple items may have UserData for the same (UserId, CustomDataKey).
-            // Moving all of them to PlaceholderId would violate the UNIQUE constraint.
-            // Deduplicate by loading keys client-side, keeping the best row per group.
             var batchUserData = context.UserData.WhereOneOrMany(chunk, e => e.ItemId);
-
-            var allRows = batchUserData
-                .Select(ud => new { ud.ItemId, ud.UserId, ud.CustomDataKey, ud.LastPlayedDate, ud.PlayCount })
-                .ToList();
-
-            var duplicateRows = allRows
-                .GroupBy(ud => new { ud.UserId, ud.CustomDataKey })
-                .Where(g => g.Count() > 1)
-                .SelectMany(g => g
-                    .OrderByDescending(ud => ud.LastPlayedDate)
-                    .ThenByDescending(ud => ud.PlayCount)
-                    .Skip(1))
-                .ToList();
-
-            if (duplicateRows.Count > 0)
-            {
-                var dupItemIds = duplicateRows.Select(d => d.ItemId).Distinct().ToList();
-                var candidates = context.UserData
-                    .WhereOneOrMany(dupItemIds, ud => ud.ItemId)
-                    .ToList();
-                var duplicateKeys = duplicateRows
-                    .Select(d => (d.ItemId, d.UserId, d.CustomDataKey))
-                    .ToHashSet();
-                var toDelete = candidates
-                    .Where(ud => duplicateKeys.Contains((ud.ItemId, ud.UserId, ud.CustomDataKey)))
-                    .ToList();
-                if (toDelete.Count > 0)
-                {
-                    context.UserData.RemoveRange(toDelete);
-                }
-            }
-
-            // Delete existing placeholder rows that would conflict with the incoming ones
-            context.UserData
+            var userDataRows = batchUserData.AsNoTracking().ToList();
+            var placeholderRows = context.UserData
+                .Where(ud => ud.ItemId == BaseItemRepository.PlaceholderId)
                 .Join(
                     batchUserData,
                     placeholder => new { placeholder.UserId, placeholder.CustomDataKey },
                     userData => new { userData.UserId, userData.CustomDataKey },
-                    (placeholder, userData) => placeholder)
-                .Where(e => e.ItemId == BaseItemRepository.PlaceholderId)
-                .ExecuteDelete();
+                    (placeholder, _) => placeholder)
+                .AsNoTracking()
+                .ToList()
+                .DistinctBy(ud => (ud.UserId, ud.CustomDataKey))
+                .ToDictionary(ud => (ud.UserId, ud.CustomDataKey));
+
+            var userDataToDelete = new List<UserData>();
+            foreach (var group in userDataRows.GroupBy(ud => (ud.UserId, ud.CustomDataKey)))
+            {
+                var candidate = group
+                    .OrderByDescending(ud => ud, Comparer<UserData>.Create(CompareUserDataPreference))
+                    .ThenBy(ud => ud.ItemId)
+                    .First();
+
+                if (placeholderRows.TryGetValue(group.Key, out var placeholder)
+                    && !IsUserDataPreferred(candidate, placeholder))
+                {
+                    userDataToDelete.AddRange(group);
+                    context.UserData
+                        .Where(ud => ud.ItemId == BaseItemRepository.PlaceholderId
+                            && ud.UserId == group.Key.UserId
+                            && ud.CustomDataKey == group.Key.CustomDataKey)
+                        .ExecuteUpdate(e => e.SetProperty(f => f.RetentionDate, date));
+                }
+                else
+                {
+                    userDataToDelete.AddRange(group.Where(ud => ud != candidate));
+                    if (placeholderRows.TryGetValue(group.Key, out placeholder))
+                    {
+                        userDataToDelete.Add(placeholder);
+                    }
+                }
+            }
+
+            if (userDataToDelete.Count > 0)
+            {
+                context.UserData.RemoveRange(userDataToDelete);
+                context.SaveChanges();
+            }
 
             batchUserData
                 .ExecuteUpdate(e => e
                     .SetProperty(f => f.RetentionDate, date)
                     .SetProperty(f => f.ItemId, BaseItemRepository.PlaceholderId));
+        }
+
+        // Achado P1 / DeleteItem: chunk deletions in batches of 1,000 to avoid inlining tens
+        // of thousands of GUIDs in a single query (which can generate ~65MB SQL bursts and
+        // hit max_allowed_packet or transaction limits).
+        for (var offset = 0; offset < relatedItems.Length; offset += DeleteBatchSize)
+        {
+            var chunk = relatedItems.Length <= DeleteBatchSize
+                ? relatedItems
+                : relatedItems.Skip(offset).Take(DeleteBatchSize).ToArray();
 
             context.AncestorIds.WhereOneOrMany(chunk, e => e.ItemId).ExecuteDelete();
             context.AncestorIds.WhereOneOrMany(chunk, e => e.ParentItemId).ExecuteDelete();
@@ -298,6 +296,91 @@ public class ItemPersistenceService : IItemPersistenceService
         context.SaveChanges();
         transaction.Commit();
         return [];
+    }
+
+    private static bool IsUserDataPreferred(UserData candidate, UserData current)
+    {
+        return CompareUserDataPreference(candidate, current) > 0;
+    }
+
+    private static int CompareUserDataPreference(UserData candidate, UserData current)
+    {
+        var comparison = Nullable.Compare(candidate.LastPlayedDate, current.LastPlayedDate);
+        if (comparison != 0)
+        {
+            return comparison;
+        }
+
+        comparison = candidate.PlayCount.CompareTo(current.PlayCount);
+        if (comparison != 0)
+        {
+            return comparison;
+        }
+
+        comparison = candidate.IsFavorite.CompareTo(current.IsFavorite);
+        if (comparison != 0)
+        {
+            return comparison;
+        }
+
+        comparison = candidate.Played.CompareTo(current.Played);
+        if (comparison != 0)
+        {
+            return comparison;
+        }
+
+        comparison = Nullable.Compare(candidate.Likes, current.Likes);
+        if (comparison != 0)
+        {
+            return comparison;
+        }
+
+        comparison = candidate.PlaybackPositionTicks.CompareTo(current.PlaybackPositionTicks);
+        if (comparison != 0)
+        {
+            return comparison;
+        }
+
+        comparison = Nullable.Compare(candidate.Rating, current.Rating);
+        if (comparison != 0)
+        {
+            return comparison;
+        }
+
+        comparison = CompareStreamIndexPreference(candidate.AudioStreamIndex, current.AudioStreamIndex);
+        if (comparison != 0)
+        {
+            return comparison;
+        }
+
+        return CompareStreamIndexPreference(candidate.SubtitleStreamIndex, current.SubtitleStreamIndex);
+    }
+
+    private static int CompareStreamIndexPreference(int? candidate, int? current)
+    {
+        var hasValueComparison = candidate.HasValue.CompareTo(current.HasValue);
+        return hasValueComparison != 0
+            ? hasValueComparison
+            : current.GetValueOrDefault().CompareTo(candidate.GetValueOrDefault());
+    }
+
+    internal static HashSet<Guid> GetItemIdsOwnedBy(MulletaFlixDbContext context, IEnumerable<Guid> ownerIds)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(ownerIds);
+
+        var itemIds = new HashSet<Guid>();
+        foreach (var ownerIdChunk in ownerIds.Chunk(DeleteBatchSize))
+        {
+            var matchingIds = context.BaseItems
+                .Where(e => e.OwnerId.HasValue)
+                .WhereOneOrMany(ownerIdChunk, e => e.OwnerId!.Value)
+                .Select(e => e.Id)
+                .ToArray();
+            itemIds.UnionWith(matchingIds);
+        }
+
+        return itemIds;
     }
 
     /// <inheritdoc />
@@ -342,106 +425,65 @@ public class ItemPersistenceService : IItemPersistenceService
     {
         ArgumentNullException.ThrowIfNull(item);
 
-        // Image rows and metadata rows for an item share the same lock stripe so a library
-        // refresh cannot race another image refresh (or the item's metadata persistence).
-        var itemLock = GetItemPersistenceLock(item.Id);
+        var itemLock = _updateOrInsertLocks[GetItemLockIndex(item.Id)];
         await itemLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+
         try
         {
-            await SaveImagesCoreAsync(item, cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            itemLock.Release();
-        }
-    }
-
-    private async Task SaveImagesCoreAsync(BaseItem item, CancellationToken cancellationToken)
-    {
-        var images = item.ImageInfos.Select(e => BaseItemMapper.MapImageToEntity(item.Id, e)).ToArray();
-
-        for (var attempt = 1; ; attempt++)
-        {
-            try
+            var images = item.ImageInfos.Select(e => BaseItemMapper.MapImageToEntity(item.Id, e)).ToArray();
+            for (var attempt = 1; ; attempt++)
             {
-                var context = await _dbProvider.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-                await using (context.ConfigureAwait(false))
+                try
                 {
-                    await using var databaseLock = await ItemPersistenceDatabaseLock
-                        .AcquireAsync(context.Database, [item.Id.GetHashCode() & 15], _logger, cancellationToken)
-                        .ConfigureAwait(false);
-                    await using var transaction = await context.Database
-                        .BeginTransactionAsync(cancellationToken)
-                        .ConfigureAwait(false);
-
-                    if (!await context.BaseItems
-                        .AnyAsync(bi => bi.Id == item.Id, cancellationToken)
-                        .ConfigureAwait(false))
+                    var context = await _dbProvider.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+                    await using (context.ConfigureAwait(false))
                     {
-                        _logger.LogWarning("Unable to save ImageInfo for non existing BaseItem {ItemId}", item.Id);
-                        return;
-                    }
+                        await using var transaction = await context.Database
+                            .BeginTransactionAsync(cancellationToken)
+                            .ConfigureAwait(false);
 
-                    var existingImages = await context.BaseItemImageInfos
-                        .Where(e => e.ItemId == item.Id)
-                        .ToArrayAsync(cancellationToken)
-                        .ConfigureAwait(false);
-
-                    bool hasChanges = existingImages.Length != images.Length;
-                    if (!hasChanges)
-                    {
-                        var unmatchedImages = existingImages.ToList();
-                        foreach (var newImg in images)
+                        if (!await context.BaseItems
+                            .AnyAsync(bi => bi.Id == item.Id, cancellationToken)
+                            .ConfigureAwait(false))
                         {
-                            var matchingIndex = unmatchedImages.FindIndex(oldImg =>
-                                oldImg.ImageType == newImg.ImageType
-                                && oldImg.Path == newImg.Path
-                                && oldImg.Width == newImg.Width
-                                && oldImg.Height == newImg.Height
-                                && oldImg.DateModified == newImg.DateModified
-                                && oldImg.ProviderName == newImg.ProviderName
-                                && oldImg.Language == newImg.Language
-                                && NullableSequenceEqual(oldImg.Blurhash, newImg.Blurhash));
-                            if (matchingIndex < 0)
-                            {
-                                hasChanges = true;
-                                break;
-                            }
-
-                            unmatchedImages.RemoveAt(matchingIndex);
+                            _logger.LogWarning("Unable to save ImageInfo for non existing BaseItem {ItemId}", item.Id);
+                            return;
                         }
+
+                        var existingImages = await context.BaseItemImageInfos
+                            .Where(e => e.ItemId == item.Id)
+                            .ToArrayAsync(cancellationToken)
+                            .ConfigureAwait(false);
+
+                        if (ImageInfoCollectionsMatch(existingImages, images))
+                        {
+                            return;
+                        }
+
+                        await context.BaseItemImageInfos
+                            .Where(e => e.ItemId == item.Id)
+                            .ExecuteDeleteAsync(cancellationToken)
+                            .ConfigureAwait(false);
+
+                        await context.BaseItemImageInfos
+                            .AddRangeAsync(images, cancellationToken)
+                            .ConfigureAwait(false);
+
+                        await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+                        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
                     }
 
-                    if (!hasChanges)
-                    {
-                        return;
-                    }
-
-                    await context.BaseItemImageInfos
-                        .Where(e => e.ItemId == item.Id)
-                        .ExecuteDeleteAsync(cancellationToken)
-                        .ConfigureAwait(false);
-
-                    await context.BaseItemImageInfos
-                        .AddRangeAsync(images, cancellationToken)
-                        .ConfigureAwait(false);
-
-                    await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-                    await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+                    return;
                 }
-
-                return;
-            }
-            catch (Exception ex) when (attempt < (IsTransientConnectionFailure(ex) && !IsTransientImageLockFailure(ex) ? 10 : 3) && IsTransientImagePersistenceFailure(ex))
-            {
-                _logger.LogWarning(
-                    ex,
-                    "Transient database failure while saving images for item {ItemId} in process {ProcessId}, assembly version {AssemblyVersion}; retrying attempt {Attempt}",
-                    item.Id,
-                    Environment.ProcessId,
-                    typeof(ItemPersistenceService).Assembly.GetName().Version?.ToString(3) ?? "unknown",
-                    attempt + 1);
-                await Task.Delay(TimeSpan.FromMilliseconds(attempt * 150), cancellationToken).ConfigureAwait(false);
+                catch (Exception ex) when (attempt < 3 && IsTransientImagePersistenceFailure(ex))
+                {
+                    _logger.LogWarning(
+                        ex,
+                        "Transient database failure while saving images for item {ItemId}; retrying attempt {Attempt}",
+                        item.Id,
+                        attempt + 1);
+                    await Task.Delay(TimeSpan.FromMilliseconds(attempt * 150), cancellationToken).ConfigureAwait(false);
+                }
             }
             catch (Exception ex) when (IsTransientImagePersistenceFailure(ex))
             {
@@ -455,6 +497,72 @@ public class ItemPersistenceService : IItemPersistenceService
                 throw;
             }
         }
+        finally
+        {
+            itemLock.Release();
+        }
+    }
+
+    internal static bool ImageInfosMatch(BaseItemImageInfo existing, BaseItemImageInfo incoming)
+    {
+        return existing.ImageType == incoming.ImageType
+            && existing.Path == incoming.Path
+            && existing.Width == incoming.Width
+            && existing.Height == incoming.Height
+            && existing.DateModified == incoming.DateModified
+            && existing.ProviderName == incoming.ProviderName
+            && existing.Language == incoming.Language
+            && NullableSequenceEqual(existing.Blurhash, incoming.Blurhash);
+    }
+
+    internal static bool ImageInfoCollectionsMatch(
+        IReadOnlyCollection<BaseItemImageInfo> existing,
+        IReadOnlyCollection<BaseItemImageInfo> incoming)
+    {
+        if (existing.Count != incoming.Count)
+        {
+            return false;
+        }
+
+        // Match each row at most once. ImageType and Path are not unique in the database, so a
+        // FirstOrDefault comparison can incorrectly match multiple incoming duplicates to one row.
+        var unmatched = existing.ToList();
+        foreach (var incomingImage in incoming)
+        {
+            var matchIndex = unmatched.FindIndex(existingImage => ImageInfosMatch(existingImage, incomingImage));
+            if (matchIndex < 0)
+            {
+                return false;
+            }
+
+            unmatched.RemoveAt(matchIndex);
+        }
+
+        return true;
+    }
+
+    internal static bool TrailerTypeCollectionsMatch(
+        IReadOnlyCollection<BaseItemTrailerType> existing,
+        IReadOnlyCollection<BaseItemTrailerType> incoming)
+    {
+        if (existing.Count != incoming.Count)
+        {
+            return false;
+        }
+
+        var unmatchedIds = existing.Select(row => row.Id).ToList();
+        foreach (var incomingType in incoming)
+        {
+            var matchIndex = unmatchedIds.IndexOf(incomingType.Id);
+            if (matchIndex < 0)
+            {
+                return false;
+            }
+
+            unmatchedIds.RemoveAt(matchIndex);
+        }
+
+        return true;
     }
 
     private static bool IsTransientImagePersistenceFailure(Exception exception)
@@ -549,12 +657,16 @@ public class ItemPersistenceService : IItemPersistenceService
     {
         ArgumentNullException.ThrowIfNull(items);
         cancellationToken.ThrowIfCancellationRequested();
+        if (items.Count == 0)
+        {
+            return;
+        }
 
         // Lock each item and its direct parent/owner. Deletion locks all known descendants, so
         // also locking parent/owner IDs prevents a concurrent scan from adding a child after the
         // delete hierarchy was discovered. Acquire every distinct stripe in ascending order.
         var lockIndices = items.Count > 0
-            ? GetItemPersistenceLockIndices(items)
+            ? items.Select(e => GetItemLockIndex(e.Id)).Distinct().Order().ToArray()
             : [0];
 
         // This whole path is intentionally synchronous (called from library scans and scheduled
@@ -571,7 +683,16 @@ public class ItemPersistenceService : IItemPersistenceService
                     _updateOrInsertLocks[lockIndices[acquiredCount]].Wait(cancellationToken);
                 }
 
-                for (var attempt = 1; attempt <= 3; attempt++)
+                    // Short bounded backoff for a genuinely rare path (deadlock / lock-wait timeout).
+                    // This is not on the request hot path and is reached only on transient DB conflicts.
+                    Thread.Sleep(attempt * 75);
+                }
+                catch (MySqlException ex) when (attempt < 3 && IsTransientMetadataConflict(ex))
+                {
+                    _logger.LogWarning(ex, "Transient MariaDB lock conflict on attempt {Attempt} while saving items. Retrying...", attempt);
+                    Thread.Sleep(attempt * 75);
+                }
+                catch (Exception ex) when (attempt < 3 && IsTransientConnectionFailure(ex))
                 {
                     try
                     {
@@ -617,7 +738,9 @@ public class ItemPersistenceService : IItemPersistenceService
         }
     }
 
-    private int[] UpdateOrInsertItemsCore(IReadOnlyList<BaseItemDto> items, int[] lockIndices, CancellationToken cancellationToken)
+    private static int GetItemLockIndex(Guid itemId) => itemId.GetHashCode() & 15;
+
+    private void UpdateOrInsertItemsCore(IReadOnlyList<BaseItemDto> items)
     {
         var tuples = new List<(BaseItemDto Item, List<Guid>? AncestorIds, BaseItemDto TopParent, IEnumerable<string> UserDataKey, List<string> InheritedTags)>();
         foreach (var item in items.GroupBy(e => e.Id).Select(e => e.Last()).Where(e => e.Id != BaseItemRepository.PlaceholderId))
@@ -632,6 +755,11 @@ public class ItemPersistenceService : IItemPersistenceService
             var inheritedTags = item.GetInheritedTags();
 
             tuples.Add((item, ancestorIds, topParent, userdataKey, inheritedTags));
+        }
+
+        if (tuples.Count == 0)
+        {
+            return;
         }
 
         using var context = _dbProvider.CreateDbContext();
@@ -728,18 +856,8 @@ public class ItemPersistenceService : IItemPersistenceService
         return false;
     }
 
-    internal static bool IsTransientMariaDbLockFailure(Exception exception)
-    {
-        for (Exception? current = exception; current is not null; current = current.InnerException)
-        {
-            if (current is MySqlException mySqlException && mySqlException.Number is 1205 or 1213)
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
+    internal static bool IsTransientMetadataConflict(MySqlException exception)
+        => exception.Number is 1213 or 1205;
 
     /// <summary>
     /// Determines whether a save failed because the MariaDB connection did, rather than because the
@@ -906,6 +1024,43 @@ public class ItemPersistenceService : IItemPersistenceService
                 .ToDictionary(g => g.Key, g => g.ToList())
             : new Dictionary<Guid, List<BaseItemMetadataField>>();
 
+        var imageItemIds = tuples
+            .Where(item => existingItems.ContainsKey(item.Item.Id) && item.Item.ImageInfos is not null)
+            .Select(item => item.Item.Id)
+            .Distinct()
+            .ToArray();
+        var existingImages = imageItemIds.Length > 0
+            ? context.BaseItemImageInfos
+                .AsNoTracking()
+                .WhereOneOrMany(imageItemIds, e => e.ItemId)
+                .ToList()
+                .GroupBy(e => e.ItemId)
+                .ToDictionary(g => g.Key, g => (IReadOnlyCollection<BaseItemImageInfo>)g.ToArray())
+            : new Dictionary<Guid, IReadOnlyCollection<BaseItemImageInfo>>();
+
+        var trailerTypeItemIds = tuples
+            .Where(item => existingItems.ContainsKey(item.Item.Id) && item.Item is Trailer)
+            .Select(item => item.Item.Id)
+            .Distinct()
+            .ToArray();
+        var existingTrailerTypes = trailerTypeItemIds.Length > 0
+            ? context.BaseItemTrailerTypes
+                .AsNoTracking()
+                .WhereOneOrMany(trailerTypeItemIds, e => e.ItemId)
+                .ToList()
+                .GroupBy(e => e.ItemId)
+                .ToDictionary(g => g.Key, g => (IReadOnlyCollection<BaseItemTrailerType>)g.ToArray())
+            : new Dictionary<Guid, IReadOnlyCollection<BaseItemTrailerType>>();
+
+        var providerItemIdsToDelete = new List<Guid>();
+        var providersToAdd = new List<BaseItemProvider>();
+        var imageItemIdsToDelete = new List<Guid>();
+        var imagesToAdd = new List<BaseItemImageInfo>();
+        var metadataFieldItemIdsToDelete = new List<Guid>();
+        var metadataFieldsToAdd = new List<BaseItemMetadataField>();
+        var trailerTypeItemIdsToDelete = new List<Guid>();
+        var trailerTypesToAdd = new List<BaseItemTrailerType>();
+
         foreach (var item in tuples)
         {
             var entity = BaseItemMapper.Map(item.Item, _appHost);
@@ -944,20 +1099,24 @@ public class ItemPersistenceService : IItemPersistenceService
 
                 if (providersChanged)
                 {
-                    context.BaseItemProviders.Where(e => e.ItemId == entity.Id).ExecuteDelete();
+                    providerItemIdsToDelete.Add(entity.Id);
                     if (currentProviders.Length > 0)
                     {
-                        context.BaseItemProviders.AddRange(currentProviders);
+                        providersToAdd.AddRange(currentProviders);
                     }
                 }
 
-                // Check if Images changed (only touch if entity.Images is explicitly defined/not null)
-                if (currentImages is not null)
+                // Avoid replacing identical image rows on every library rescan. Besides the write
+                // cost, each replacement creates new image IDs and rebuilds the item/type index.
+                if (currentImages is not null
+                    && !ImageInfoCollectionsMatch(
+                        existingImages.GetValueOrDefault(entity.Id, Array.Empty<BaseItemImageInfo>()),
+                        currentImages))
                 {
-                    context.BaseItemImageInfos.Where(e => e.ItemId == entity.Id).ExecuteDelete();
+                    imageItemIdsToDelete.Add(entity.Id);
                     if (currentImages.Length > 0)
                     {
-                        context.BaseItemImageInfos.AddRange(currentImages);
+                        imagesToAdd.AddRange(currentImages);
                     }
                 }
 
@@ -968,19 +1127,22 @@ public class ItemPersistenceService : IItemPersistenceService
 
                 if (lockedFieldsChanged)
                 {
-                    context.BaseItemMetadataFields.Where(e => e.ItemId == entity.Id).ExecuteDelete();
+                    metadataFieldItemIdsToDelete.Add(entity.Id);
                     if (currentLockedFields.Length > 0)
                     {
-                        context.BaseItemMetadataFields.AddRange(currentLockedFields);
+                        metadataFieldsToAdd.AddRange(currentLockedFields);
                     }
                 }
 
-                if (currentTrailerTypes is not null)
+                if (currentTrailerTypes is not null
+                    && !TrailerTypeCollectionsMatch(
+                        existingTrailerTypes.GetValueOrDefault(entity.Id, Array.Empty<BaseItemTrailerType>()),
+                        currentTrailerTypes))
                 {
-                    context.BaseItemTrailerTypes.Where(e => e.ItemId == entity.Id).ExecuteDelete();
+                    trailerTypeItemIdsToDelete.Add(entity.Id);
                     if (currentTrailerTypes.Length > 0)
                     {
-                        context.BaseItemTrailerTypes.AddRange(currentTrailerTypes);
+                        trailerTypesToAdd.AddRange(currentTrailerTypes);
                     }
                 }
 
@@ -994,6 +1156,31 @@ public class ItemPersistenceService : IItemPersistenceService
                 context.Entry(current).CurrentValues.SetValues(entity);
             }
         }
+
+        foreach (var itemIdChunk in providerItemIdsToDelete.Chunk(DeleteBatchSize))
+        {
+            context.BaseItemProviders.WhereOneOrMany(itemIdChunk, e => e.ItemId).ExecuteDelete();
+        }
+
+        foreach (var itemIdChunk in imageItemIdsToDelete.Chunk(DeleteBatchSize))
+        {
+            context.BaseItemImageInfos.WhereOneOrMany(itemIdChunk, e => e.ItemId).ExecuteDelete();
+        }
+
+        foreach (var itemIdChunk in metadataFieldItemIdsToDelete.Chunk(DeleteBatchSize))
+        {
+            context.BaseItemMetadataFields.WhereOneOrMany(itemIdChunk, e => e.ItemId).ExecuteDelete();
+        }
+
+        foreach (var itemIdChunk in trailerTypeItemIdsToDelete.Chunk(DeleteBatchSize))
+        {
+            context.BaseItemTrailerTypes.WhereOneOrMany(itemIdChunk, e => e.ItemId).ExecuteDelete();
+        }
+
+        context.BaseItemProviders.AddRange(providersToAdd);
+        context.BaseItemImageInfos.AddRange(imagesToAdd);
+        context.BaseItemMetadataFields.AddRange(metadataFieldsToAdd);
+        context.BaseItemTrailerTypes.AddRange(trailerTypesToAdd);
     }
 
     internal static void ClearTrackedNavigationProperties(BaseItemEntity entity)

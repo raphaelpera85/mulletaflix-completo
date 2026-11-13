@@ -147,30 +147,28 @@ public sealed class NebulaDirectoryRefreshQueueTests
     [Fact]
     public async Task RefreshFailure_RetriesDirectoryUntilRefreshSucceeds()
     {
-        var retryCompleted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var refreshed = new ConcurrentQueue<string>();
-        var attempts = 0;
+        var recovered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var refreshCount = 0;
         await using var queue = new Jellyfin.Server.Implementations.Nebula.NebulaDirectoryRefreshQueue(
             (directory, _) =>
             {
-                refreshed.Enqueue(directory);
-                if (Interlocked.Increment(ref attempts) == 2)
+                if (Interlocked.Increment(ref refreshCount) == 1)
                 {
-                    retryCompleted.TrySetResult();
-                    return Task.CompletedTask;
+                    throw new InvalidOperationException("simulated temporary rclone failure");
                 }
 
-                throw new InvalidOperationException("simulated transient rclone failure");
+                Assert.Equal("/Series/One", directory);
+                recovered.TrySetResult();
+                return Task.CompletedTask;
             },
             NullLogger<Jellyfin.Server.Implementations.Nebula.NebulaDirectoryRefreshQueue>.Instance,
-            TimeSpan.FromMilliseconds(10),
+            TimeSpan.FromMilliseconds(5),
             TimeSpan.FromMilliseconds(10));
 
         queue.Enqueue("/Series/One");
+        await recovered.Task.WaitAsync(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
 
-        await retryCompleted.Task.WaitAsync(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
-
-        Assert.Equal(new[] { "/Series/One", "/Series/One" }, refreshed.ToArray());
+        Assert.Equal(2, refreshCount);
     }
 
     [Fact]

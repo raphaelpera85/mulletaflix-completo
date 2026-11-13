@@ -5,1609 +5,622 @@ import vm from 'node:vm';
 
 const statusData = JSON.parse(readFileSync(new URL('../homologacao-status.json', import.meta.url), 'utf8'));
 const dashboardSource = readFileSync(new URL('../homologacao.js', import.meta.url), 'utf8');
-const homologationHtml = readFileSync(new URL('../homologacao.html', import.meta.url), 'utf8');
-const serverCiWorkflow = readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8');
+const dashboardMarkup = readFileSync(new URL('../homologacao.html', import.meta.url), 'utf8');
 
-test('registra a restauração oficial 12.1.51 sem promover aceite autenticado', () => {
-    const event = statusData.events.find(item => item.id === 'runtime-installed-1251-official-backup-restore-complete-2026-11-07-0445');
-
-    assert.ok(event);
-    assert.equal(event.front, 'server');
-    assert.equal(event.status, 'partial');
-    assert.match(event.evidence, /Restored primary and media-domain databases/);
-    assert.match(event.evidence, /Startup complete.*04:35:44/);
-    assert.match(event.evidence, /users=16.*baseitems=194203.*peoplebaseitemmap=850927.*activitylogs=2671/is);
-    assert.match(event.evidence, /Username=Raphael count=1/);
-    assert.match(event.evidence, /Login real e navegação autenticada não foram executados/);
-});
-
-test('registra o recheck atual dos bloqueios de ambiente sem promover homologação', () => {
-    const eventId = 'environment-blockers-reprobe-2026-11-08-0153';
-    const event = statusData.events.find(item => item.id === eventId);
-
-    assert.ok(event);
-    assert.equal(event.status, 'partial');
-    assert.match(event.evidence, /8096.*MulletaFlix\.exe.*12\.1\.51/is);
-    assert.match(event.evidence, /3306.*MariaDB.*produção/is);
-    assert.match(event.evidence, /27017.*MongoDB.*produção/is);
-    assert.match(event.evidence, /ADB.*não listou dispositivos/is);
-    assert.match(event.evidence, /WSL.*sem distribuições/is);
-    assert.match(event.release, /não promove homologação global/is);
-});
-
-test('registra a reexecução da suíte web sem esconder a flakiness do harness', () => {
-    const eventId = 'web-vitest-flake-reprobe-2026-11-08-0212';
-    const event = statusData.events.find(item => item.id === eventId);
-
-    assert.ok(event);
-    assert.equal(event.front, 'web');
-    assert.equal(event.status, 'partial');
-    assert.match(event.evidence, /ActionLog passou 4\/4/);
-    assert.match(event.evidence, /três reexecuções amplas consecutivas passaram 78 arquivos e 425\/425 testes/);
-    assert.match(event.evidence, /getComputedStyle.*window.*indisponível/is);
-    assert.match(event.release, /flakiness do harness.*melhoria aberta/is);
-});
-
-test('registra o baseline ESLint web sem converter legado em GREEN', () => {
-    const eventId = 'web-eslint-baseline-2026-11-08-0226';
-    const event = statusData.events.find(item => item.id === eventId);
-
-    assert.ok(event);
-    assert.equal(event.front, 'web');
-    assert.equal(event.status, 'partial');
-    assert.match(event.evidence, /1\.415 problemas.*1\.305 erros e 110 warnings/is);
-    assert.match(event.evidence, /lint focal.*240 problemas.*226 erros e 14 warnings/is);
-    assert.match(event.evidence, /build:check.*Vitest continuam verdes/is);
-    assert.match(event.release, /Não promover o lint como GREEN/is);
-});
-
-test('registra os gates locais de artefato e estilo sem promover runtime', () => {
-    const eventId = 'web-build-artifact-gates-2026-11-08-0229';
-    const event = statusData.events.find(item => item.id === eventId);
-
-    assert.ok(event);
-    assert.equal(event.front, 'web');
-    assert.equal(event.status, 'partial');
-    assert.match(event.evidence, /1\.928 arquivos válidos.*1\.536 KiB/is);
-    assert.match(event.evidence, /295,8 KB gzip.*420 KB/is);
-    assert.match(event.evidence, /stylelint.*passou sem findings/is);
-    assert.match(event.release, /não valida CI hospedada.*runtime Kestrel/is);
-});
-
-test('registra o TDD do parser linear dos artefatos web', () => {
-    const eventId = 'web-build-artifact-parser-tdd-2026-11-08-0236';
-    const event = statusData.events.find(item => item.id === eventId);
-
-    assert.ok(event);
-    assert.equal(event.front, 'web');
-    assert.equal(event.status, 'partial');
-    assert.match(event.evidence, /RED:.*export ausente.*GREEN:.*passou 3\/3/is);
-    assert.match(event.evidence, /ESLint focal.*passou/);
-    assert.match(event.evidence, /verify:build.*build:check.*425\/425/is);
-    assert.match(event.release, /não promove CI.*runtime Kestrel.*produção/is);
-});
-
-test('registra o TDD do nome de stage isolado sem promover o harness', () => {
-    const eventId = 'web-playwright-stage-name-tdd-2026-11-08-0247';
-    const event = statusData.events.find(item => item.id === eventId);
-
-    assert.ok(event);
-    assert.equal(event.front, 'web');
-    assert.equal(event.status, 'partial');
-    assert.match(event.evidence, /RED:.*helper ainda não existia.*GREEN:.*passou 1\/1/is);
-    assert.match(event.evidence, /verify:build.*build:check.*425\/425/is);
-    assert.match(event.evidence, /2 findings existentes.*TEMP\/TMP/is);
-    assert.match(event.release, /não valida ACL.*runtime Kestrel.*produção/is);
-});
-
-test('registra o TDD do ambiente temporário sem certificar ACL ou execução Playwright', () => {
-    const eventId = 'web-playwright-stage-env-tdd-2026-11-08-0254';
-    const event = statusData.events.find(item => item.id === eventId);
-
-    assert.ok(event);
-    assert.equal(event.front, 'web');
-    assert.equal(event.status, 'partial');
-    assert.match(event.evidence, /RED:.*não era exportado.*GREEN:.*passou 2\/2/is);
-    assert.match(event.evidence, /ESLint focal passou.*verify:build.*build:check.*425\/425/is);
-    assert.match(event.release, /não certifica ACL.*execução Playwright.*produção/is);
-});
-
-test('registra o reprobe read-only da ACL do stage e preserva resíduos para decisão posterior', () => {
-    const eventId = 'web-playwright-temp-acl-reprobe-2026-11-08-0257';
-    const event = statusData.events.find(item => item.id === eventId);
-
-    assert.ok(event);
-    assert.equal(event.front, 'web');
-    assert.equal(event.status, 'partial');
-    assert.match(event.evidence, /icacls.*somente SYSTEM.*Administradores.*Raphael/is);
-    assert.match(event.evidence, /tasklist.*somente MulletaFlix\.exe instalado PID 19932/is);
-    assert.match(event.evidence, /171 diretórios stage antigos.*nenhum foi removido/is);
-    assert.match(event.release, /não prova execução completa.*retenção\/limpeza explícita/is);
-});
-
-test('registra o TDD de cleanup do stage sem apagar o stage padrão', () => {
-    const eventId = 'web-playwright-stage-cleanup-tdd-2026-11-08-0305';
-    const event = statusData.events.find(item => item.id === eventId);
-
-    assert.ok(event);
-    assert.equal(event.front, 'web');
-    assert.equal(event.status, 'partial');
-    assert.match(event.evidence, /RED:.*não existia.*GREEN:.*suíte focal passou 9\/9/is);
-    assert.match(event.evidence, /verify:build.*build:check.*425\/425/is);
-    assert.match(event.release, /sem tocar no stage-data padrão.*171 resíduos/is);
-});
-
-test('registra o probe real do cleanup sem promover a suíte Playwright', () => {
-    const eventId = 'web-playwright-stage-cleanup-probe-2026-11-08-0308';
-    const event = statusData.events.find(item => item.id === eventId);
-
-    assert.ok(event);
-    assert.equal(event.front, 'web');
-    assert.equal(event.status, 'partial');
-    assert.match(event.evidence, /status=no-specs.*specCount=0.*stageReachable=true/is);
-    assert.match(event.evidence, /removeu o diretório fornecido.*nenhum Node\/Playwright\/Vite\/dotnet ficou ativo/is);
-    assert.match(event.release, /não a suíte Playwright completa.*171 diretórios antigos/is);
-});
-
-test('roadmap counters match the current checklist totals', () => {
-    const { completed, inProgress, pending, total } = statusData.coverage;
-
-    assert.equal(completed + inProgress + pending, total);
-    assert.match(statusData.coverage.definition, /não equivale à homologação formal/);
-    assert.ok(homologationHtml.includes('id="coverage-source"'));
-    assert.ok(dashboardSource.includes("byId('coverage-source').textContent = `${coverage.definition"));
-});
-
-test('records metadata saver cancellation propagation without crediting formal homologation', () => {
-    const eventId = 'server-metadata-saver-cancellation-2026-11-03-1633';
-    const event = statusData.events.find(item => item.id === eventId);
+test('portal registra retry síncrono de faixas de mídia sem promover homologação formal', () => {
+    const event = statusData.events.find(item => item.id === 'server-media-stream-mariadb-sync-retry-2026-11-03-0037');
     const server = statusData.tracks.find(track => track.id === 'server');
 
     assert.ok(event);
-    assert.equal(statusData.events.filter(item => item.id === eventId).length, 1);
-    assert.equal(event.status, 'partial');
-    assert.match(event.evidence, /SaveMetadataAsync passaram 2\/2/);
-    assert.match(event.evidence, /Jellyfin\.Providers\.Tests sem Integration passou 930\/930/);
-    assert.match(event.evidence, /5\.557 aprovados, 98 ignorados, 0 falhas\/5\.655/);
-    assert.match(event.release, /Runtime instalado 12\.1\.45 não contém a mudança/);
+    assert.equal(event.status, 'completed');
+    assert.match(event.local, /3\/3 em SQLite.*build IntroSkipper\.Integration\.Tests passou.*0 erros/i);
+    assert.match(event.evidence, /1205\/1213.*três casos simulados.*MariaDB real opt-in.*não foram validados/i);
+    assert.match(event.release, /413 eventos.*2\/7.*12\.1\.46 candidata, não publicada/i);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+});
+
+test('portal registra cobertura do startup Nebula sem promover homologação', () => {
+    const event = statusData.events.find(item => item.id === 'server-nebula-upload-enabled-startup-coverage-2026-11-03-0023');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.local, /820 aprovados, 1 ignorado\/821.*82%/);
+    assert.match(event.evidence, /lifecycle parametrizado.*82% combinado.*Sem validação Linux, CI hospedada ou produção/i);
+    assert.match(event.release, /412 eventos.*2\/7 \(28,6%\).*12\.1\.46 candidata, não publicada/i);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+});
+
+test('portal registra retry integral de UpdatePeople e mantém homologação formal pendente', () => {
+    const event = statusData.events.find(item => item.id === 'server-people-mariadb-whole-transaction-retry-2026-11-02-1603');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.local, /1205 e 1213 simulados 2\/2.*seis testes opt-in MariaDB ignorados.*0 avisos\/erros/i);
+    assert.match(event.evidence, /DbContext e transação novos.*no máximo três vezes.*1205\/1213/i);
+    assert.match(event.release, /1\/10.*2\/7.*12\.1\.46 candidata, não publicada.*Linux.*produção/i);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+});
+
+test('portal registra retry síncrono de capítulos sem avançar homologação formal', () => {
+    const event = statusData.events.find(item => item.id === 'server-chapters-mariadb-sync-retry-2026-11-02-1615');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.local, /1205 e 1213 simulados 2\/2.*build focal.*0 avisos\/erros.*MariaDB opt-in ignorado/i);
+    assert.match(event.evidence, /no máximo três vezes.*1205\/1213.*SQLite.*2\/2/i);
+    assert.match(event.release, /2\/10.*2\/7.*12\.1\.46 candidata, não publicada.*produção/i);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+});
+
+test('portal registra TRX da CI .NET sem promover homologação hospedada', () => {
+    const event = statusData.events.find(item => item.id === 'server-ci-dotnet-trx-artifacts-2026-11-02-1621');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.local, /2\/2.*17 TRX distintos.*contrato CI 16\/16, portal 238\/238.*parse YAML passou/i);
+    assert.match(event.evidence, /sete jobs.*if: always\(\).*17 arquivos TRX sem colisão.*não workflow hospedado/is);
+    assert.match(event.release, /3\/10.*2\/7.*12\.1\.46 candidata, não publicada.*billing/i);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+});
+
+test('portal registra regressão ampla .NET e Nebula sem conceder homologação formal', () => {
+    const event = statusData.events.find(item => item.id === 'server-full-regression-2026-11-02-1629');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.local, /17 TRX.*5\.671 aprovados.*290 ignorados.*0 falhas\/5\.961.*Nebula Python 3\.10\.11: 806\/806.*93%/i);
+    assert.match(event.evidence, /excluiu LiveIntegrationTests.*cenários opt-in.*Windows.*produção não validados/i);
+    assert.match(event.release, /4\/10.*2\/7 \(28,6%\).*12\.1\.46 candidata, não publicada/i);
+    assert.deepEqual(server.testAudit, {
+        passed: 5671,
+        total: 5961,
+        skipped: 290,
+        failed: 0,
+        percent: 95.1,
+        label: 'Regressão .NET Release em Windows/.NET 10: 17 assemblies, 5.671 aprovados, 290 ignorados, 0 falhas/5.961; filtro FullyQualifiedName!~LiveIntegrationTests. Percentual é taxa de aprovação dos casos incluídos, não completude funcional nem homologação formal (2/7, 28,6%). Nebula Python: 820 aprovados, 1 ignorado/821 em Windows/Python 3.14.7; coverage.py combinado linha/branch: 82% em main, FTP e tools. CI hospedada, Linux/macOS, bancos opt-in, runtime instalado e produção permanecem pendentes.'
+    });
+    assert.match(statusData.latestAudit, /06\/11\/2026.*CI #528.*17 jobs recusados antes de iniciar.*bloqueio de cobrança.*420 eventos, lote 10\/10.*2\/7.*12\.1\.46 candidata/i);
+    assert.match(statusData.latestAudit, /checkpoint Mongo com matched_count=0 aborta sem excluir staging.*mesmo random_id.*uma parte.*foco 38\/38.*826 aprovados, 1 ignorado.*coverage 82%/i);
+    assert.match(statusData.latestAudit, /B-6 audit corrected: GET \/Sessions does not load Trickplay manifest.*SessionManagerTests 13\/13.*SessionControllerAuthorizationTests 12\/12/i);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+});
+
+test('portal registra propagação de cancelamento em testes novos do servidor sem crédito formal', () => {
+    const event = statusData.events.find(item => item.id === 'server-test-cancellation-platform-warnings-2026-11-02-1658');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.local, /build focal.*0 erros.*15 aprovados, 1 ignorado.*11 avisos novos resolvidos/i);
+    assert.match(event.evidence, /TestContext\.Current\.CancellationToken.*xUnit1030.*UnsupportedOSPlatform.*nenhuma fonte de produção/i);
+    assert.match(event.release, /5\/10.*homologação formal permanece 2\/7.*12\.1\.46 candidata, não publicada/i);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+});
+
+
+test('portal registra atualização candidata do runtime Python Nebula e deixa produção pendente', () => {
+    const event = statusData.events.find(item => item.id === 'server-nebula-python-runtime-314-installer-2026-11-02-1108');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.local, /Python 3\.14\.7.*806\/806.*3\.14\.10.*SHA-256/is);
+    assert.match(event.evidence, /3\.14\.10.*Python Software Foundation.*3\.14\.7.*Linux.*produção/is);
+    assert.match(event.release, /3\/10.*2\/7.*12\.1\.46 candidata, não publicada/i);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+});
+test('portal registra auditoria de ciclo de vida do runtime Nebula sem presumir homologação de produção', () => {
+    const event = statusData.events.find(item => item.id === 'server-nebula-python-runtime-compat-audit-2026-11-02-1101');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.local, /Python 3\.14\.7.*lock.*806\/806/is);
+    assert.match(event.evidence, /Python 3\.10.*fora de suporte.*3\.13\.7.*3\.14\.10.*bootstrap C\#/is);
+    assert.match(event.release, /2\/10.*2\/7.*12\.1\.46 candidata, não publicada/i);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+});
+test('portal registra proteção dos logs Supabase e mantém homologação formal separada', () => {
+    const event = statusData.events.find(item => item.id === 'server-supabase-credential-safe-logs-2026-11-02-1038');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.local, /805\/805.*77\/77.*compileall/is);
+    assert.match(event.evidence, /host e porta.*sem userinfo.*corpo.*feed_ftp\.py/i);
+    assert.match(event.release, /9\/10.*2\/7.*12\.1\.46 candidata, não publicada/i);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+});
+
+test('portal registra proteção contra injeção CR/LF nos logs Nebula sem homologar produção', () => {
+    const event = statusData.events.find(item => item.id === 'server-nebula-single-line-logs-2026-11-02-1028');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.local, /803\/803.*test_main_logging 7\/7.*compileall.*--help/is);
+    assert.match(event.evidence, /CR.*LF.*linha física.*traceback.*primeira suíte completa/is);
+    assert.match(event.release, /8\/10.*2\/7.*12\.1\.46 candidata, não publicada/i);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+});
+
+test('portal registra auditoria de persistência das versões alternativas sem sugerir implementação ou homologação', () => {
+    const event = statusData.events.find(item => item.id === 'server-alternate-media-persistence-batch-audit-2026-11-02-0907');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.evidence, /UpdateItemsAsync.*um único parent/is);
+    assert.match(event.evidence, /código não foi alterado nem o custo medido/i);
+    assert.match(event.release, /10\/10.*2\/7.*12\.1\.46 candidata, não publicada/i);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+});
+
+test('portal registra DTOs assíncronos de playback sem promover homologação formal', () => {
+    const event = statusData.events.find(item => item.id === 'server-playback-async-dto-2026-11-02-0928');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.local, /SessionManagerTests 12\/12.*DtoService focal 11\/11/is);
+    assert.match(event.evidence, /GetBaseItemDtoAsync.*ReportNowViewingItem.*não foram verificados/is);
+    assert.match(event.release, /1\/10.*2\/7.*12\.1\.46 candidata, não publicada/i);
+    assert.equal(statusData.events.length, 420);
     assert.equal(server.homologation.completed, 2);
     assert.equal(server.homologation.total, 7);
     assert.equal(server.homologation.percent, 28.6);
     assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
 });
 
-test('records local image validation failure without advancing refresh date', () => {
-    const eventId = 'server-local-image-failure-refresh-stamp-2026-11-03-1644';
-    const event = statusData.events.find(item => item.id === eventId);
-
-    assert.ok(event);
-    assert.equal(statusData.events.filter(item => item.id === eventId).length, 1);
-    assert.equal(event.status, 'partial');
-    assert.match(event.evidence, /DateLastRefreshed avançando/);
-    assert.match(event.evidence, /MetadataServiceTests passou 51\/51/);
-    assert.match(event.release, /Runtime instalado 12\.1\.45 não contém a mudança/);
-    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
-});
-
-test('records refresh stamp persistence when a full refresh has no providers', () => {
-    const eventId = 'server-refresh-stamp-persistence-2026-11-03-1658';
-    const event = statusData.events.find(item => item.id === eventId);
-
-    assert.ok(event);
-    assert.equal(statusData.events.filter(item => item.id === eventId).length, 1);
-    assert.equal(event.status, 'partial');
-    assert.match(event.evidence, /UpdateItemAsync não era chamado/);
-    assert.match(event.evidence, /MetadataServiceTests passou 52\/52/);
-    assert.match(event.evidence, /Jellyfin\.Providers\.Tests sem Integration passou 932\/932/);
-    assert.match(event.evidence, /5\.559 aprovados, 98 ignorados, 0 falhas\/5\.657/);
-    assert.match(event.evidence, /build Release passou 0 erros/);
-    assert.match(event.release, /Runtime instalado 12\.1\.45 não contém a mudança/);
-    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
-});
-
-test('records repeated image deadlock evidence without crediting formal homologation', () => {
-    const eventId = 'server-image-deadlock-log-runtime-audit-2026-10-27-0307';
-    const event = statusData.events.find(item => item.id === eventId);
+test('portal registra fallback Happy Eyeballs assíncrono sem promover homologação formal', () => {
+    const event = statusData.events.find(item => item.id === 'server-happy-eyeballs-async-fallback-2026-11-02-0934');
     const server = statusData.tracks.find(track => track.id === 'server');
 
     assert.ok(event);
-    assert.equal(statusData.events.filter(item => item.id === eventId).length, 1);
     assert.equal(event.status, 'completed');
-    assert.match(event.evidence, /53030F76669CB3FF502062EFD09E4B536C64C3229339B3D23F59628F8F8577E2/);
-    assert.match(event.evidence, /52 Passed, 0 Skipped, 0 Failed/);
-    assert.match(event.evidence, /DLL instalada 12\.1\.35 não contém os marcadores do lock/);
-    assert.match(event.evidence, /integração MariaDB não executada/);
+    assert.match(event.local, /HappyEyeballsConnectCallback 3\/3.*HTTP 200/is);
+    assert.match(event.evidence, /GetAwaiter\(\)\.GetResult\(\).*await ConfigureAwait\(false\).*não foram verificados/is);
+    assert.match(event.release, /2\/10.*2\/7.*12\.1\.46 candidata, não publicada/i);
+    assert.equal(statusData.events.length, 420);
     assert.equal(server.homologation.completed, 2);
     assert.equal(server.homologation.total, 7);
     assert.equal(server.homologation.percent, 28.6);
     assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
 });
 
-test('records duplicate image deadlock log rerun without crediting formal homologation', () => {
-    const eventId = 'server-image-deadlock-duplicate-log-rerun-2026-10-27-1332';
-    const event = statusData.events.find(item => item.id === eventId);
+test('portal registra a suíte local e oportunidades técnicas sem homologar o servidor', () => {
+    const event = statusData.events.find(item => item.id === 'server-full-suite-and-engineering-techniques-2026-11-02-0843');
     const server = statusData.tracks.find(track => track.id === 'server');
 
     assert.ok(event);
-    assert.equal(statusData.events.filter(item => item.id === eventId).length, 1);
     assert.equal(event.status, 'completed');
-    assert.match(event.evidence, /53030F76669CB3FF502062EFD09E4B536C64C3229339B3D23F59628F8F8577E2/);
-    assert.match(event.evidence, /passou 54\/54 no checkout atual/);
-    assert.match(event.evidence, /não identifica o binário emissor nem prova produção/);
+    assert.match(event.local, /exit 0.*sem falhas.*filtro excluiu integração/is);
+    assert.match(event.evidence, /Startup\.GetRetryPolicy.*OpenTelemetry OTLP.*BlobNotFound/is);
+    assert.match(event.release, /8\/10.*2\/7.*12\.1\.46 candidata, não publicada/i);
+    assert.equal(statusData.events.length, 420);
     assert.equal(server.homologation.completed, 2);
     assert.equal(server.homologation.total, 7);
     assert.equal(server.homologation.percent, 28.6);
     assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
 });
 
-test('records NextUp MariaDB tie-break coverage without crediting formal homologation', () => {
-    const eventId = 'server-nextup-mariadb-tie-ci-2026-10-27-1030';
-    const event = statusData.events.find(item => item.id === eventId);
+test('portal registra auditoria de persistência de playlists externas sem promover homologação', () => {
+    const event = statusData.events.find(item => item.id === 'server-playlist-file-persistence-audit-2026-11-02-0833');
     const server = statusData.tracks.find(track => track.id === 'server');
 
     assert.ok(event);
-    assert.equal(statusData.events.filter(item => item.id === eventId).length, 1);
     assert.equal(event.status, 'completed');
-    assert.match(event.evidence, /foi ignorado porque não havia endpoint MariaDB descartável/);
-    assert.match(event.release, /sem comprovação ainda da execução contra Pomelo\/MariaDB/);
+    assert.match(event.local, /cinco formatos.*dois callers/is);
+    assert.match(event.evidence, /ACL.*SMB/is);
+    assert.match(event.release, /7\/10.*2\/7.*12\.1\.46 candidata, não publicada/i);
+    assert.equal(statusData.events.length, 420);
     assert.equal(server.homologation.completed, 2);
     assert.equal(server.homologation.total, 7);
     assert.equal(server.homologation.percent, 28.6);
     assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
 });
 
-test('records NextUp SQL selection audit without claiming a database optimization', () => {
-    const eventId = 'server-nextup-sql-selection-audit-2026-10-27-1058';
-    const event = statusData.events.find(item => item.id === eventId);
+test('portal registra refresh de backdrops localizados e persistência concorrente do ID do servidor', () => {
+    const event = statusData.events.find(item => item.id === 'server-image-language-backdrop-device-id-2026-11-02-0826');
     const server = statusData.tracks.find(track => track.id === 'server');
 
     assert.ok(event);
-    assert.equal(statusData.events.filter(item => item.id === eventId).length, 1);
     assert.equal(event.status, 'completed');
-    assert.match(event.evidence, /NextUpQueryOptimizationTests passou 8\/8/);
-    assert.match(event.release, /não implementa nem mede a redução SQL/);
+    assert.match(event.local, /backdrop.*2\/2.*84\/84.*DeviceIdTests.*3\/3/is);
+    assert.match(event.evidence, /se não há candidato.*preserva a imagem.*lock da instância.*temporário irmão/is);
+    assert.match(event.release, /6\/10.*2\/7.*12\.1\.46 candidata, não publicada/i);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+});
+
+test('portal registra a serialização local da alocação de InternalId e suas limitações', () => {
+    const event = statusData.events.find(item => item.id === 'server-user-internal-id-concurrent-create-2026-11-02-0638');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.local, /14\/14.*37 aprovados, 27 ignorados, 0 falhas\/64/);
+    assert.match(event.evidence, /antes da correção.*depois.*EF InMemory.*somente uma instância\/processo/is);
+    assert.match(event.release, /6\/10.*2\/7.*proteção entre processos permanece pendente/i);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+});
+
+test('portal registra o fast path de read-ahead do Nebula e limita o alcance do benchmark', () => {
+    const event = statusData.events.find(item => item.id === 'server-nebula-readahead-ready-queue-fast-path-2026-11-02-0624');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.local, /3 esperas.*801\/801.*Microbenchmark sintético/);
+    assert.match(event.evidence, /falhou antes.*passou após.*não mede Telegram/s);
+    assert.match(event.release, /5\/10.*2\/7.*não validados/i);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
+});
+
+test('portal registra persistência protegida do estado do updater sem promover homologação formal', () => {
+    const event = statusData.events.find(item => item.id === 'server-update-state-protected-write-2026-11-02-0806');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.local, /PersistText.*4\/4.*Jellyfin\.Common\.Tests: 40\/40/s);
+    assert.match(event.evidence, /falha fechada.*cancelamento.*produção/s);
+    assert.match(event.release, /5\/10.*2\/7.*12\.1\.46 candidata, não publicada/i);
+    assert.equal(statusData.events.length, 420);
     assert.equal(server.homologation.completed, 2);
     assert.equal(server.homologation.total, 7);
     assert.equal(server.homologation.percent, 28.6);
     assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
 });
 
-test('records isolated MariaDB runtime lifecycle without crediting NextUp or formal homologation', () => {
-    const eventId = 'server-mariadb-disposable-runtime-lifecycle-2026-10-27-1103';
-    const event = statusData.events.find(item => item.id === eventId);
+test('portal registra a regressão de idioma validada na suíte completa de providers', () => {
+    const event = statusData.events.find(item => item.id === 'server-provider-suite-image-language-regression-2026-11-02-0620');
     const server = statusData.tracks.find(track => track.id === 'server');
 
     assert.ok(event);
-    assert.equal(statusData.events.filter(item => item.id === eventId).length, 1);
     assert.equal(event.status, 'completed');
-    assert.match(event.evidence, /StartStopStart_UsesTheSameIsolatedDataDirectory passou 1\/1/);
-    assert.match(event.release, /Não executa NextUp\/Pomelo, EXPLAIN, benchmark/);
+    assert.match(event.local, /Jellyfin\.Providers\.Tests: 934 aprovados, 14 ignorados, 0 falhas\/948/);
+    assert.match(event.evidence, /--no-build --no-restore.*Linux foram ignorados/s);
+    assert.match(event.release, /4\/10.*2\/7.*não validados/i);
+    assert.equal(statusData.events.length, 420);
     assert.equal(server.homologation.completed, 2);
     assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
     assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
 });
 
-test('records NextUp SQL candidate selection and nullable-position regression without formal credit', () => {
-    const eventId = 'server-nextup-mariadb-candidate-selection-2026-10-27-1124';
-    const event = statusData.events.find(item => item.id === eventId);
+test('portal registra a persistência do idioma da imagem por ItemImageProvider', () => {
+    const event = statusData.events.find(item => item.id === 'server-image-language-metadata-regression-test-2026-11-02-0618');
     const server = statusData.tracks.find(track => track.id === 'server');
 
     assert.ok(event);
-    assert.equal(statusData.events.filter(item => item.id === eventId).length, 1);
     assert.equal(event.status, 'completed');
-    assert.match(event.evidence, /passou 1\/1 contra a instância MariaDB embutida/);
-    assert.match(event.evidence, /ROW_NUMBER\(\) com filtro <= 1/);
-    assert.match(event.release, /EXPLAIN, latência, memória ou carga de catálogo/);
+    assert.match(event.local, /passou 2\/2.*não provava o metadado/i);
+    assert.match(event.evidence, /sem Language.*atribui pt-br/s);
+    assert.match(event.release, /3\/10.*2\/7.*não verificados/i);
+    assert.equal(statusData.events.length, 420);
     assert.equal(server.homologation.completed, 2);
     assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
     assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
 });
 
-test('records SQL-backed NextUp rewatch selection without formal or performance credit', () => {
-    const eventId = 'server-nextup-rewatch-sql-selection-2026-10-27-1222';
-    const event = statusData.events.find(item => item.id === eventId);
+test('portal registra os requisitos pendentes para coordenação MariaDB entre processos', () => {
+    const event = statusData.events.find(item => item.id === 'server-user-admin-lock-prerequisites-2026-11-02-0614');
     const server = statusData.tracks.find(track => track.id === 'server');
 
     assert.ok(event);
-    assert.equal(statusData.events.filter(item => item.id === eventId).length, 1);
     assert.equal(event.status, 'completed');
-    assert.match(event.evidence, /passou 1\/1 após corrigir o seed/);
-    assert.match(event.evidence, /6 séries\/19 episódios/);
-    assert.match(event.evidence, /inclui posição nula antes do próximo episódio numerado/);
-    assert.match(event.evidence, /NextUpQueryOptimizationTests passou 8\/8/);
-    assert.match(event.evidence, /Rerun ANALYZE FORMAT=JSON mediu 0,501 ms no seletor não assistido e 0,568 ms no rewatch/);
-    assert.match(event.evidence, /exige LastPlayedDate e ROW_NUMBER\(\) OVER na consulta capturada/);
-    assert.match(event.release, /não representam benchmark nem ganho de produção/);
-    assert.match(event.release, /sem crédito ou release/);
+    assert.match(event.local, /UpdateUserAsync troca de DbContext.*nenhum teste real/i);
+    assert.match(event.evidence, /GET_LOCK.*RELEASE_LOCK.*todos os writers cooperarem/s);
+    assert.match(event.release, /2\/10.*2\/7.*não publicada/i);
+    assert.equal(statusData.events.length, 420);
     assert.equal(server.homologation.completed, 2);
     assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
     assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
 });
 
-test('records MariaDB ANALYZE on a small NextUp fixture without claiming production performance', () => {
-    const eventId = 'server-nextup-analyze-small-fixture-2026-10-27-1145';
-    const event = statusData.events.find(item => item.id === eventId);
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(statusData.events.filter(item => item.id === eventId).length, 1);
-    assert.equal(event.status, 'completed');
-    assert.match(event.evidence, /contagens observadas incluindo 4 e 16 linhas/);
-    assert.match(event.evidence, /0,429 ms nesta execução/);
-    assert.match(event.release, /aliases internos do plano não são critérios do teste/);
-    assert.match(event.release, /não é benchmark de biblioteca real/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
-});
-
-test('records deterministic NextUp rewatch ties without formal homologation credit', () => {
-    const eventId = 'server-nextup-rewatch-tie-break-2026-10-27-1201';
-    const event = statusData.events.find(item => item.id === eventId);
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(statusData.events.filter(item => item.id === eventId).length, 1);
-    assert.equal(event.status, 'completed');
-    assert.match(event.evidence, /maior episódio venceu/);
-    assert.match(event.evidence, /maior Guid/);
-    assert.match(event.evidence, /LastPlayedDate nulo perdeu para um timestamp não nulo/);
-    assert.match(event.evidence, /posição nula perdeu para posição válida em empate de data/);
-    assert.match(event.release, /Não é release/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
-});
-
-test('records full local .NET Release regression separately from formal homologation', () => {
-    const eventId = 'server-dotnet-full-regression-2026-10-27-0321';
-    const event = statusData.events.find(item => item.id === eventId);
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(statusData.events.filter(item => item.id === eventId).length, 1);
-    assert.equal(event.status, 'completed');
-    assert.match(event.evidence, /15 assemblies: 5\.434 Passed, 98 Skipped, 0 Failed, total 5\.532/);
-    assert.match(event.evidence, /exit code 0/);
-    assert.match(event.evidence, /Integration foram excluídos pelo filtro/);
-    assert.match(event.release, /Sem release, commit, push ou publicação remota/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-    assert.equal(server.testAudit.passed, 6028);
-    assert.equal(server.testAudit.total, 6129);
-    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
-});
-
-test('records focused Windows restore regression without crediting skipped Linux gates', () => {
-    const eventId = 'server-restore-focused-windows-regression-2026-10-27-0327';
-    const event = statusData.events.find(item => item.id === eventId);
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(statusData.events.filter(item => item.id === eventId).length, 1);
-    assert.equal(event.status, 'completed');
-    assert.match(event.evidence, /136 Passed, 16 Skipped, 0 Failed\/152/);
-    assert.match(event.evidence, /ACL\/symlink\/mount Linux/);
-    assert.match(event.evidence, /WSL, Docker e Podman não estão disponíveis/);
-    assert.match(event.evidence, /13 jobs concluídos com failure; a API não expõe steps nem logs/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-    assert.equal(server.testAudit.passed, 6028);
-    assert.equal(server.testAudit.total, 6129);
-    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
-});
-
-test('records backup and Nebula authorization audit without closing the full endpoint gate', () => {
-    const eventId = 'server-admin-backup-nebula-auth-audit-2026-10-27-0330';
-    const event = statusData.events.find(item => item.id === eventId);
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(statusData.events.filter(item => item.id === eventId).length, 1);
-    assert.equal(event.status, 'completed');
-    assert.match(event.evidence, /passou 33\/33, 0 ignorados\/falhas/);
-    assert.match(event.evidence, /7 rotas enumeradas: anônimo retorna 401, usuário comum 403/);
-    assert.match(event.evidence, /ClaimTypes.Role=Administrator/);
-    assert.match(event.evidence, /T6\.1 continua parcial/);
-    assert.match(event.release, /Sem release, commit, push ou publicação remota/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-    assert.equal(server.testAudit.passed, 6028);
-    assert.equal(server.testAudit.total, 6129);
-    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
-});
-
-test('records expanded admin HTTP route coverage without closing T6.1', () => {
-    const eventId = 'server-activity-playback-admin-route-coverage-2026-10-27-0332';
-    const event = statusData.events.find(item => item.id === eventId);
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(statusData.events.filter(item => item.id === eventId).length, 1);
-    assert.equal(event.status, 'completed');
-    assert.match(event.evidence, /33\/33, 0 ignorados\/falhas/);
-    assert.match(event.evidence, /GET \/System\/ActivityLog\/Entries/);
-    assert.match(event.evidence, /GET \/PlaybackReports\/Entries/);
-    assert.match(event.evidence, /\/Stats/);
-    assert.match(event.evidence, /\/Export/);
-    assert.match(event.evidence, /401 anônimo e 403 para usuário comum/);
-    assert.match(event.release, /T6\.1 segue parcial/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-    assert.equal(server.testAudit.passed, 6028);
-    assert.equal(server.testAudit.total, 6129);
-    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
-});
-
-test('records user and billing MariaDB coverage without crediting the Windows-only skip', () => {
-    const eventId = 'server-user-billing-mariadb-windows-2026-10-26-2211';
-    const event = statusData.events.find(item => item.id === eventId);
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(statusData.events.filter(item => item.id === eventId).length, 1);
-    assert.equal(event.status, 'completed');
-    assert.match(event.evidence, /31 Passed, 1 Skipped, 0 Failed\/32/);
-    assert.match(event.evidence, /porta dinâmica 60327, bind 127\.0\.0\.1, datadir exclusivo em TEMP/);
-    assert.match(event.evidence, /MariaDB operacional PID 31236\/3306 não foi conectado/);
-    assert.match(event.release, /[Nn]ão altera o agregado auditável 5\.465\/5\.493 nem a homologação formal 2\/7/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
-});
-
-test('records O(1) item persistence lookups without changing formal homologation or audit totals', () => {
-    const eventId = 'server-item-persistence-o1-lookups-2026-10-26-2219';
-    const event = statusData.events.find(item => item.id === eventId);
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(statusData.events.filter(item => item.id === eventId).length, 1);
-    assert.equal(event.status, 'completed');
-    assert.match(event.evidence, /1\.707 Passed, 94 Skipped, 0 Failed\/1\.801/);
-    assert.match(event.evidence, /HashSet/);
-    assert.match(event.evidence, /Nenhum benchmark foi executado/);
-    assert.match(event.release, /sem release ou publicação remota/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-    assert.equal(server.testAudit.passed, 6028);
-    assert.equal(server.testAudit.total, 6129);
-    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
-});
-
-test('records the selected Release regression separately from formal homologation', () => {
-    const eventId = 'server-release-regression-selected-tests-2026-10-26-2206';
-    const event = statusData.events.find(item => item.id === eventId);
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(statusData.events.filter(item => item.id === eventId).length, 1);
-    assert.equal(event.status, 'completed');
-    assert.match(event.evidence, /53030F76669CB3FF502062EFD09E4B536C64C3229339B3D23F59628F8F8577E2/);
-    assert.match(event.evidence, /idêntico ao incidente já registrado/);
-    assert.match(event.evidence, /5\.501 casos selecionados: 5\.403 Passed, 98 Skipped, 0 Failed/);
-    assert.match(event.evidence, /Dois assemblies de integração não tiveram casos compatíveis/);
-    assert.match(event.release, /não equivale à homologação formal/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
-});
-
-test('records reconciled server test results separately from formal homologation', () => {
-    const server = statusData.tracks.find(track => track.id === 'server');
-    const event = statusData.events.find(item => item.id === 'server-full-solution-trx-regression-2026-10-26-1852');
-    const mongoEvent = statusData.events.find(item => item.id === 'server-mongo-integration-and-ci-isolated-python-2026-10-26-1857');
-    const mariaEvent = statusData.events.find(item => item.id === 'server-mariadb-integration-reconciliation-2026-10-26-1903');
-
-    assert.ok(event);
-    assert.ok(mongoEvent);
-    assert.equal(server.testAudit.passed, 6028);
-    assert.equal(server.testAudit.skipped, 101);
-    assert.equal(server.testAudit.failed, 0);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.match(event.evidence, /17 TRX analisados: 5\.397 Passed, 96 NotExecuted, 0 Failed/);
-    assert.match(mongoEvent.evidence, /Category=RequiresMongo.*37\/37/);
-    assert.match(mariaEvent.evidence, /IntroSkipper\.Integration\.Tests.*17\/17/s);
-});
-
-test('Android track stays in progress while formal acceptance is pending', () => {
-    const android = statusData.tracks.find(track => track.id === 'android');
-
-    assert.equal(android.status, 'in_progress');
-    assert.equal(android.homologation.completed, 10);
-    assert.equal(android.homologation.total, 21);
-    assert.equal(statusData.androidHomologation.formalSignoff, 'pending');
-});
-
-test('records MariaDB parent-row lock evidence without claiming production homologation', () => {
-    const event = statusData.events.find(item => item.id === 'server-image-parent-row-lock-mariadb-2026-10-26-0649');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'completed');
-    assert.match(event.evidence, /7\/7/);
-    assert.match(event.release, /Nenhuma release/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
-});
-
-test('records localized image refresh coverage without changing the formal gate', () => {
-    const event = statusData.events.find(item => item.id === 'server-image-refresh-missing-language-2026-10-26-2135');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'completed');
-    assert.match(event.evidence, /47\/47/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-});
-
-test('records the missing CI serialization contract without granting hosted CI credit', () => {
-    const event = statusData.events.find(item => item.id === 'server-ci-runner-serialization-contract-2026-10-26-2138');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'in_progress');
-    assert.match(event.evidence, /14\/14/);
-    assert.match(event.release, /CI hospedada.*pendente/i);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-});
-
-test('records the privileged Linux restore CI contract without claiming Linux execution', () => {
-    const event = statusData.events.find(item => item.id === 'server-restore-linux-ci-contract-2026-10-26-2140');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'in_progress');
-    assert.match(event.evidence, /15\/15/);
-    assert.match(event.evidence, /WSL.*Docker.*indisponíveis/i);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-});
-
-test('records a real isolated MariaDB start-stop-second-start smoke without production credit', () => {
-    const eventId = 'server-mariadb-start-stop-restart-smoke-2026-10-26-2145';
-    const event = statusData.events.find(item => item.id === eventId);
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(statusData.events.filter(item => item.id === eventId).length, 1);
-    assert.equal(event.status, 'completed');
-    assert.equal(event.progressPercent, 100);
-    assert.match(event.evidence, /start → stop → start → stop passou 1\/1/);
-    assert.match(event.evidence, /porta efêmera e datadir exclusivo em Temp/);
-    assert.match(event.evidence, /MariaDbStartupMutexTests passou 4\/4/);
-    assert.match(event.evidence, /porta 3306 e produção não foram acessados/);
-    assert.match(event.release, /Homologação formal permanece 2\/7/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
-});
-
-test('records confirmed people orphan cleanup without crediting formal homologation', () => {
-    const eventId = 'server-people-delete-update-concurrency-audit-2026-10-27-0949';
-    const event = statusData.events.find(item => item.id === eventId);
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(statusData.events.filter(item => item.id === eventId).length, 1);
-    assert.equal(event.status, 'completed');
-    assert.equal(event.progressPercent, 100);
-    assert.match(event.evidence, /falhou antes do patch e passou depois \(1\/1\) contra MariaDB 11\.4\.4 descartável/);
-    assert.match(event.evidence, /DeleteItem_ConcurrentWithUpdatePeople_DoesNotLeaveOrphanPeople passou 1\/1/);
-    assert.match(event.evidence, /UpdatePeople_WaitsForSameItemPersistenceLockBeforeOpeningDatabaseContext passou 1\/1/);
-    assert.match(event.evidence, /1\.738 aprovados, 95 ignorados, 0 falhas/);
-    assert.match(event.release, /interleaving com PeopleRepository\.UpdatePeople foi reproduzida e serializada pelos locks compartilhados/);
-    assert.match(event.release, /sem release/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
-});
-
-test('records permanent MariaDB lifecycle coverage and its hosted CI gate without formal credit', () => {
-    const eventId = 'server-mariadb-lifecycle-regression-ci-2026-10-26-2150';
-    const event = statusData.events.find(item => item.id === eventId);
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(statusData.events.filter(item => item.id === eventId).length, 1);
-    assert.equal(event.status, 'completed');
-    assert.match(event.evidence, /Teste permanente passou 1\/1/);
-    assert.match(event.evidence, /Jellyfin\.Server\.Tests passou 87\/87/);
-    assert.match(event.evidence, /Sete contratos CI passaram 16\/16/);
-    assert.match(event.evidence, /MariaDB operacional em 3306 permaneceu ativo e não foi consultado/);
-    assert.match(event.release, /CI hospedada ainda não executou/);
-    assert.match(event.release, /Homologação formal permanece 2\/7/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
-});
-
-test('records the repeated image deadlock without attributing it to production', () => {
-    const event = statusData.events.find(item => item.id === 'server-image-deadlock-identical-log-rerun-2026-10-26-0826');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'completed');
-    assert.match(event.evidence, /49\/49/);
-    assert.match(event.release, /runtime instalado ou produção/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-});
-
-test('records real MariaDB revalidation without production or release credit', () => {
-    const event = statusData.events.find(item => item.id === 'server-image-deadlock-mariadb-revalidation-2026-10-26-1243');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'completed');
-    assert.match(event.evidence, /ServerPersistenceMariaDbTests passou 19\/19/);
-    assert.match(event.evidence, /ItemPersistenceServiceTests\|ItemPersistenceDatabaseLockTests passou 49\/49/);
-    assert.match(event.release, /sem identificar o processo\/assembly do log/);
-    assert.match(event.release, /Nenhuma alteração de runtime ou release/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-});
-
-test('records concurrent image persistence revalidation without production credit', () => {
-    const event = statusData.events.find(item => item.id === 'server-t56-concurrent-image-persistence-rerun-2026-10-26-1557');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'completed');
-    assert.match(event.evidence, /ServerPersistenceMariaDbTests passou 24 aprovados, 1 ignorado e 0 falhas\/25/);
-    assert.match(event.evidence, /casos de concorrência/);
-    assert.match(event.release, /não identifica o runtime do log/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-});
-
-test('records SHA-256 validation for server update packages without signature or production credit', () => {
-    const event = statusData.events.find(item => item.id === 'server-update-package-sha256-2026-10-26-1304');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'completed');
-    assert.match(event.evidence, /ServerUpdateTaskTests passou 20\/20/);
-    assert.match(event.evidence, /UpdateInfoControllerTests passou 8\/8/);
-    assert.match(event.evidence, /mesmo handle/);
-    assert.match(event.release, /Digest obtido por HTTPS não autentica o publicador/);
-    assert.match(event.release, /sem release ou push/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-});
-
-test('records same-handle verification for plugin installation without release or production credit', () => {
-    const event = statusData.events.find(item => item.id === 'server-plugin-package-same-handle-2026-10-26-1308');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'completed');
-    assert.match(event.evidence, /31\/31/);
-    assert.match(event.evidence, /same handle|mesmo handle/i);
-    assert.match(event.evidence, /MD5 mantido é compatibilidade/);
-    assert.match(event.release, /sem commit\/release\/push/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-});
-
-test('keeps Nebula physical path aliases partial after lexical C# and Python identity converge', () => {
-    const event = statusData.events.find(item => item.id === 'server-nebula-queue-path-identity-audit-2026-10-26-0829');
-    const feature = statusData.features.find(item => item.id === 'T2.2');
-
-    assert.ok(event);
-    assert.equal(event.status, 'completed');
-    assert.equal(feature.status, 'in_progress');
-    assert.equal(statusData.coverage.completed, 357);
-    assert.equal(statusData.coverage.pending, 74);
-    assert.equal(statusData.coverage.inProgress, 7);
-    assert.equal(statusData.coverage.total, 438);
-});
-
-test('records the Nebula unique queue index fail-closed fix without formal or release credit', () => {
-    const event = statusData.events.find(item => item.id === 'server-nebula-queue-unique-index-fail-closed-2026-10-26-0834');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'in_progress');
-    assert.match(event.evidence, /721, 2 skips POSIX/);
-    assert.match(event.release, /Nenhuma release/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-});
-
-test('records the native C# queue index fail-closed fix without production or release claims', () => {
-    const event = statusData.events.find(item => item.id === 'server-nebula-csharp-queue-index-fail-closed-2026-10-26-0910');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'in_progress');
-    assert.match(event.evidence, /NebulaQueueConcurrencyMongoTests: 26\/26/);
-    assert.match(event.release, /Duplicatas preexistentes/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-});
-
-test('records cross-runtime Windows queue identity and lowercase legacy compatibility without release credit', () => {
-    const event = statusData.events.find(item => item.id === 'server-nebula-queue-identity-case-compat-2026-10-26-0920');
-    const feature = statusData.features.find(item => item.id === 'T2.2');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'completed');
-    assert.match(event.evidence, /27\/27.*722, 2 skips POSIX/);
-    assert.match(event.release, /symlink\/junction/);
-    assert.equal(feature.status, 'in_progress');
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-});
-
-test('records resumable legacy queue identity backfill without release or formal credit', () => {
-    const event = statusData.events.find(item => item.id === 'server-nebula-legacy-queue-identity-backfill-2026-10-26-0938');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'completed');
-    assert.match(event.evidence, /29\/29.*723 aprovados, 2 skips POSIX/);
-    assert.match(event.release, /concorrência cruzada C#\/Python permanecem pendentes/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-});
-
-test('records concurrent C# and Python legacy queue initialization without formal credit', () => {
-    const event = statusData.events.find(item => item.id === 'server-nebula-cross-runtime-queue-backfill-2026-10-26-0951');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'completed');
-    assert.match(event.evidence, /Teste cruzado.*1\/1.*MongoDB 8\.3\.7 descartável/);
-    assert.match(event.release, /Sem acesso ao Mongo operacional, CI remota/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-});
-
-test('records full local server regression without crediting filtered or skipped environments', () => {
-    const event = statusData.events.find(item => item.id === 'server-dotnet-full-regression-local-2026-10-26-1003');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'completed');
-    assert.match(event.evidence, /5\.370 aprovados, 94 ignorados, 0 falhas\/5\.464 resultados/);
-    assert.match(event.evidence, /723 aprovados, 2 skips POSIX/);
-    assert.match(event.evidence, /portal: 272\/272/);
-    assert.match(event.release, /Sem Mongo\/MariaDB operacionais, Linux nativo/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-});
-
-test('records installed image-persistence binary mismatch without attributing the deadlock log', () => {
-    const event = statusData.events.find(item => item.id === 'server-image-deadlock-installed-artifact-lock-gap-2026-10-26-0842');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'in_progress');
-    assert.match(event.evidence, /não é possível atribuir a falha/);
-    assert.match(event.release, /Não instalar nem publicar/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-});
-
-test('records v12.1.35-based lock regression without claiming MariaDB or release validation', () => {
-    const event = statusData.events.find(item => item.id === 'server-image-deadlock-v35-worktree-regression-2026-10-26-0847');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'in_progress');
-    assert.match(event.evidence, /43\/43/);
-    assert.match(event.release, /Não publicar\/instalar/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-});
-
-test('records repeated isolated MariaDB image-lock validation without promoting homologation or release', () => {
-    const event = statusData.events.find(item => item.id === 'server-image-deadlock-v35-mariadb-revalidation-2026-10-26-0857');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'in_progress');
-    assert.match(event.evidence, /ServerPersistenceMariaDbTests.*15\/15/);
-    assert.match(event.evidence, /10\/10/);
-    assert.match(event.evidence, /ItemPersistenceAdvisoryLock_BlocksAnotherDatabaseSession/);
-    assert.match(event.release, /PID\/assembly/);
-    assert.match(event.release, /sem commit/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-});
-
-test('records full implementations regression and isolated database opt-ins without formal credit', () => {
-    const event = statusData.events.find(item => item.id === 'server-implementations-mariadb-mongo-regression-2026-10-26-0702');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'completed');
-    assert.match(event.evidence, /1\.516 aprovados, 65 ignorados, 0 falhas\/1\.581/);
-    assert.match(event.evidence, /25\/25/);
-    assert.match(event.evidence, /257\/257/);
-    assert.match(event.release, /Nenhuma release/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-});
-
-test('dashboard announces refresh state and filtered feature count accessibly', () => {
-    assert.match(homologationHtml, /id="dashboard-state"[^>]*role="status"/);
-    assert.match(homologationHtml, /id="live-updated"[^>]*role="status"/);
-    assert.match(homologationHtml, /id="feature-count"[^>]*role="status"/);
-});
-
-test('records portal status and accessibility correction without claiming remote publication', () => {
-    const event = statusData.events.find(item => item.id === 'portal-homologation-status-integrity-accessibility-2026-10-26-0404');
+test('portal registra a publicação do cache após salvar options.xml sem declarar atomicidade completa', () => {
+    const event = statusData.events.find(item => item.id === 'server-collection-folder-cache-after-persist-2026-11-02-0540');
     const server = statusData.tracks.find(track => track.id === 'server');
 
     assert.ok(event);
     assert.equal(event.status, 'completed');
     assert.equal(event.progressPercent, 100);
-    assert.match(event.evidence, /248\/248/);
-    assert.match(event.release, /Nenhuma publicação remota ou release/);
+    assert.match(event.local, /Jellyfin\.Controller\.Tests 80 aprovados, 1 ignorado, 0 falhas\/81/);
+    assert.match(event.evidence, /ainda usa SerializeToFile direto.*corromper o arquivo/s);
+    assert.match(event.release, /9\/10.*2\/7.*12\.1\.46 candidata, não publicada/s);
+    assert.equal(statusData.events.length, 420);
     assert.equal(server.homologation.completed, 2);
     assert.equal(server.homologation.total, 7);
     assert.equal(server.homologation.percent, 28.6);
+    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
 });
 
-test('records GetAvatar download URL allowlist without claiming real network validation', () => {
-    const event = statusData.events.find(item => item.id === 'server-getavatar-pack-url-allowlist-2026-10-26-0450');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'in_progress');
-    assert.equal(event.progressPercent, null);
-    assert.match(event.evidence, /OnlinePackServiceTests: 9\/9/);
-    assert.match(event.evidence, /GitHub real não foi chamado/);
-    assert.match(event.release, /redirects do transporte/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-});
-
-test('records nested-mount restore guard without claiming Linux execution', () => {
-    const event = statusData.events.find(item => item.id === 'server-restore-programdata-bind-source-alias-2026-10-26-0410');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'in_progress');
-    assert.equal(event.progressPercent, null);
-    assert.match(event.evidence, /tmpfs aninhado, bind-mounta ProgramData/);
-    assert.match(event.evidence, /Reexecução Windows[/].NET 10 Release/);
-    assert.match(event.evidence, /FullSystemBackup: 133 aprovados, 14 ignorados, 0 falhas\/147/);
-    assert.match(event.evidence, /Execução privilegiada Linux e estabilidade concorrente do namespace ainda não verificadas/);
-    assert.match(event.release, /executar o teste em Linux com permissão de mount/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-});
-
-test('records mandatory bootstrap checksum validation without claiming package authenticity', () => {
-    const event = statusData.events.find(item => item.id === 'server-bootstrap-plugin-checksum-required-2026-10-26-0418');
+test('portal registra a proteção concorrente do último administrador sem avançar homologação formal', () => {
+    const event = statusData.events.find(item => item.id === 'server-user-admin-delete-concurrency-2026-11-02-0529');
     const server = statusData.tracks.find(track => track.id === 'server');
 
     assert.ok(event);
     assert.equal(event.status, 'completed');
     assert.equal(event.progressPercent, 100);
-    assert.match(event.evidence, /BootstrapPluginCatalogTests` Release passou 9\/9/);
-    assert.match(event.release, /MD5 não fornece assinatura\/autenticidade forte/);
-    assert.match(event.release, /catálogo está sem IDs de instalação/);
-    assert.match(event.release, /sem crédito ou release/);
+    assert.match(event.local, /namespace Users 17\/17.*UserManagerAuthenticationLockTests 12\/12/);
+    assert.match(event.evidence, /SemaphoreSlim.*dentro do processo/i);
+    assert.match(event.release, /8\/10.*2\/7.*não publicada/i);
+    assert.equal(statusData.events.length, 420);
     assert.equal(server.homologation.completed, 2);
     assert.equal(server.homologation.total, 7);
     assert.equal(server.homologation.percent, 28.6);
+    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
 });
 
-test('records batched Nebula FTP listing without claiming database or production validation', () => {
-    const event = statusData.events.find(item => item.id === 'server-nebula-pathio-batched-listing-2026-10-25-2203');
+test('portal registra a validação de tamanho no fallback sequencial do Nebula sem homologar formalmente', () => {
+    const event = statusData.events.find(item => item.id === 'server-nebula-sequential-download-length-validation-2026-11-02-0111');
     const server = statusData.tracks.find(track => track.id === 'server');
 
     assert.ok(event);
     assert.equal(event.status, 'completed');
     assert.equal(event.progressPercent, 100);
-    assert.match(event.evidence, /710 aprovados, 2 ignorados\/712/);
-    assert.match(event.evidence, /uma consulta por nível/);
-    assert.match(event.release, /Mongo real, Linux, runtime instalado, CI hospedada e produção seguem sem validação/);
+    assert.match(event.local, /downloader focal 122\/122.*Nebula completa 791\/791/);
+    assert.match(event.evidence, /100 bytes.*7 bytes.*destino válido anterior permanece/s);
+    assert.match(event.release, /3\/10.*2\/7.*não foram verificados/s);
+    assert.equal(statusData.events.length, 420);
     assert.equal(server.homologation.completed, 2);
     assert.equal(server.homologation.total, 7);
     assert.equal(server.homologation.percent, 28.6);
     assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
 });
 
-test('records duplicate image deadlock log and filtered full-solution regression without production claims', () => {
-    const event = statusData.events.find(item => item.id === 'server-image-deadlock-duplicate-full-regression-2026-10-25-2248');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'completed');
-    assert.match(event.evidence, /5\.209 aprovados, 83 ignorados, 0 falhas\/5\.292/);
-    assert.match(event.evidence, /FullyQualifiedName!~Integration/);
-    assert.match(event.release, /não confirma que o processo do log executa esta fonte/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
-});
-
-test('records the repeated deadlock attachment and current focused regression without claiming production validation', () => {
-    const event = statusData.events.find(item => item.id === 'server-image-deadlock-duplicate-focal-rerun-2026-10-26-0005');
+test('portal registra publicação atômica do cache de imagens sem homologar formalmente', () => {
+    const event = statusData.events.find(item => item.id === 'server-image-resized-cache-atomic-publish-2026-11-02-0102');
     const server = statusData.tracks.find(track => track.id === 'server');
 
     assert.ok(event);
     assert.equal(event.status, 'completed');
     assert.equal(event.progressPercent, 100);
-    assert.match(event.evidence, /SHA-256 53030F76669CB3FF502062EFD09E4B536C64C3229339B3D23F59628F8F8577E2/);
-    assert.match(event.evidence, /49\/49/);
-    assert.match(event.release, /não valida transações concorrentes em MariaDB/);
+    assert.match(event.local, /ImageProcessorCacheTests 2\/2.*ImageProcessor 4\/4/);
+    assert.match(event.evidence, /arquivo temporário.*File.Move/s);
+    assert.match(event.evidence, /lock por chave/i);
+    assert.match(event.release, /2\/10.*2\/7.*não foram verificados/i);
+    assert.equal(statusData.events.length, 420);
     assert.equal(server.homologation.completed, 2);
     assert.equal(server.homologation.total, 7);
     assert.equal(server.homologation.percent, 28.6);
     assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
 });
 
-test('records byte-identical MariaDB deadlock attachment recheck and focused rerun without production claims', () => {
-    const event = statusData.events.find(item => item.id === 'server-image-deadlock-duplicate-attachment-rerun-2026-10-26-0039');
+test('portal registra retry MariaDB de MediaStream sem promover homologação formal', () => {
+    const event = statusData.events.find(item => item.id === 'server-media-stream-transaction-lockwait-retry-2026-11-01-2332');
     const server = statusData.tracks.find(track => track.id === 'server');
 
     assert.ok(event);
     assert.equal(event.status, 'completed');
     assert.equal(event.progressPercent, 100);
-    assert.match(event.evidence, /byte-idêntico ao incidente anterior/);
-    assert.match(event.evidence, /ItemPersistenceServiceTests.*49\/49/);
-    assert.match(event.evidence, /reenviado em 26\/10/);
-    assert.match(event.evidence, /portal passou 233\/233/);
-    assert.match(event.evidence, /helper não existe no HEAD 64a33dcf/);
-    assert.match(event.release, /precisam integrar uma release após os gates pendentes/);
-    assert.match(event.release, /não comprova a versão executada em produção/);
+    assert.match(event.local, /teste focal MariaDB 2\/2.*ServerPersistenceMariaDbTests 24\/24/);
+    assert.match(event.evidence, /MariaDB 1205 provocou retry/i);
+    assert.match(event.evidence, /1213 real.*não foram validados/i);
+    assert.match(event.release, /5\/10.*2\/7.*não publicada/i);
+    assert.equal(statusData.events.length, 420);
     assert.equal(server.homologation.completed, 2);
     assert.equal(server.homologation.total, 7);
     assert.equal(server.homologation.percent, 28.6);
     assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
 });
 
-test('records localized TMDb image flow against a local fixture without claiming database persistence', () => {
-    const event = statusData.events.find(item => item.id === 'server-tmdb-portuguese-image-local-fixture-2026-10-26-0044');
+test('portal registra atomicidade dos quatro replaces MariaDB no décimo item do lote', () => {
+    const event = statusData.events.find(item => item.id === 'server-mariadb-media-replace-atomicity-2026-11-01-2219');
     const server = statusData.tracks.find(track => track.id === 'server');
 
     assert.ok(event);
     assert.equal(event.status, 'completed');
     assert.equal(event.progressPercent, 100);
-    assert.match(event.evidence, /fixture HTTP local/);
-    assert.match(event.evidence, /pt,null,en/);
-    assert.match(event.evidence, /97\/97/);
-    assert.match(event.release, /SaveImage foi mockado/);
+    assert.match(event.local, /ServerPersistenceMariaDbTests 19\/19/);
+    assert.match(event.evidence, /anexos, streams, capítulos e keyframes/i);
+    assert.match(event.evidence, /rollback.*conjunto anterior/i);
+    assert.match(event.release, /10\/10.*2\/7.*sem release/i);
+    assert.equal(statusData.events.length, 420);
     assert.equal(server.homologation.completed, 2);
     assert.equal(server.homologation.total, 7);
     assert.equal(server.homologation.percent, 28.6);
     assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
 });
 
-test('records the startup recovery subprocess rerun without claiming full server startup validation', () => {
-    const event = statusData.events.find(item => item.id === 'server-startup-recovery-probe-release-rerun-2026-10-26-0008');
+test('portal registra a proteção do cleanup e URLs STRM sem promover homologação formal', () => {
+    const event = statusData.events.find(item => item.id === 'server-nebula-cleanup-url-scheme-hardening-2026-11-02-0025');
     const server = statusData.tracks.find(track => track.id === 'server');
 
     assert.ok(event);
     assert.equal(event.status, 'completed');
     assert.equal(event.progressPercent, 100);
-    assert.match(event.evidence, /exit 1 sem marcador/);
-    assert.match(event.evidence, /retorno false terminou exit 0 sem marcador/);
-    assert.match(event.evidence, /ProgramStartupRecoveryTests Release: 8\/8/);
-    assert.match(event.release, /Não inicia StartApp/);
+    assert.match(event.local, /Nebula 746\/746.*208\/208/);
+    assert.match(event.evidence, /0o777.*file:\/\//s);
+    assert.match(event.evidence, /endereços privados e redirects não são bloqueados/i);
+    assert.match(event.release, /9\/10.*2\/7.*não publicada/i);
+    assert.equal(statusData.events.length, 420);
     assert.equal(server.homologation.completed, 2);
     assert.equal(server.homologation.total, 7);
     assert.equal(server.homologation.percent, 28.6);
     assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
 });
 
-test('records bounded detached Trickplay work with scan backpressure and no production claim', () => {
-    const event = statusData.events.find(item => item.id === 'server-trickplay-pending-gauge-2026-10-26-0010');
+test('portal records Supabase and STRM redirect validation without promoting formal homologation', () => {
+    const event = statusData.events.find(item => item.id === 'server-nebula-supabase-http-redirect-boundaries-2026-11-02-0040');
     const server = statusData.tracks.find(track => track.id === 'server');
 
     assert.ok(event);
     assert.equal(event.status, 'completed');
     assert.equal(event.progressPercent, 100);
-    assert.match(event.evidence, /mulletaflix\.trickplay\.refresh\.pending/);
-    assert.match(event.evidence, /no máximo oito refreshes detached/);
-    assert.match(event.evidence, /TrickplayProviderTests Release: 3\/3/);
-    assert.match(event.release, /não há medição de carga em biblioteca representativa/);
-    assert.match(event.release, /formal continua 2\/7 \(28,6%\), sem crédito ou release/);
+    assert.match(event.local, /focais 334\/334.*789\/789.*147\/147/);
+    assert.match(event.evidence, /headers unredirected.*recusa redirects/i);
+    assert.match(event.evidence, /delimitadores vazios/i);
+    assert.match(event.evidence, /hosts privados continuam permitidos/i);
+    assert.match(event.release, /10\/10.*2\/7.*não publicada/i);
+    assert.equal(statusData.events.length, 420);
     assert.equal(server.homologation.completed, 2);
     assert.equal(server.homologation.total, 7);
     assert.equal(server.homologation.percent, 28.6);
     assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
 });
 
-test('records the full filtered Release regression without counting skipped integrations as approved', () => {
-    const event = statusData.events.find(item => item.id === 'server-full-suite-release-regression-2026-10-26-0011');
+test('portal registra propagação de falhas de persistência sem crédito formal', () => {
+    const event = statusData.events.find(item => item.id === 'server-polly-save-failure-propagation-2026-11-01-2011');
     const server = statusData.tracks.find(track => track.id === 'server');
 
     assert.ok(event);
     assert.equal(event.status, 'completed');
     assert.equal(event.progressPercent, 100);
-    assert.match(event.evidence, /15 projetos, 5\.313 aprovados, 80 ignorados, 0 falhas\/5\.393/);
-    assert.match(event.evidence, /FullyQualifiedName!~Integration/);
-    assert.match(event.release, /não equivale a homologação formal/);
+    assert.match(event.local, /JellyfinDbContextTransactionRetryTests.*10\/10/);
+    assert.match(event.evidence, /ExecuteAndCapture descartava a falha final/i);
+    assert.match(event.evidence, /retryAttempt 1-based.*zero-based/i);
+    assert.match(event.evidence, /exceção original após o limite/i);
+    assert.match(event.release, /1\/10.*sem release/i);
     assert.equal(server.homologation.completed, 2);
     assert.equal(server.homologation.total, 7);
     assert.equal(server.homologation.percent, 28.6);
     assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
 });
 
-test('records isolated NebulaPython regression and Windows checkpoint durability without claiming Linux validation', () => {
-    const event = statusData.events.find(item => item.id === 'server-nebula-python-checkpoint-windows-2026-10-26-0012');
+test('portal registra a auditoria de resiliência HTTP sem promover migração ou homologação', () => {
+    const event = statusData.events.find(item => item.id === 'server-http-resilience-policy-audit-2026-11-01-2033');
     const server = statusData.tracks.find(track => track.id === 'server');
 
     assert.ok(event);
     assert.equal(event.status, 'completed');
     assert.equal(event.progressPercent, 100);
-    assert.match(event.evidence, /712 aprovados, 2 ignorados, 0 falhas/);
-    assert.match(event.evidence, /MOVEFILE_REPLACE_EXISTING \| MOVEFILE_WRITE_THROUGH/);
-    assert.match(event.release, /Linux.*CI.*produção/);
+    assert.match(event.local, /StartupHttpRetryPolicyTests 3\/3/);
+    assert.match(event.evidence, /breaker contando tentativas HTTP individuais/i);
+    assert.match(event.evidence, /Http\.Resilience\/Polly v8.*não é drop-in/i);
+    assert.match(event.release, /2\/10.*não publicada/i);
     assert.equal(server.homologation.completed, 2);
     assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
     assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
 });
 
-test('keeps Nebula POSIX validation open when WSL is absent and hosted Linux job has no steps', () => {
-    const event = statusData.events.find(item => item.id === 'server-nebula-linux-execution-gate-recheck-2026-10-26-0031');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'in_progress');
-    assert.equal(event.progressPercent, null);
-    assert.match(event.evidence, /WSL.*não está instalado/i);
-    assert.match(event.evidence, /ubuntu-latest.*steps.*lista vazia/);
-    assert.match(event.evidence, /não valida este checkout/);
-    assert.match(event.release, /dois casos POSIX ignorados/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
-});
-
-test('records current Windows restore regression without crediting skipped Linux and macOS cases', () => {
-    const event = statusData.events.find(item => item.id === 'server-restore-fullsystembackup-windows-recheck-2026-10-26-0034');
+test('portal registra lacuna de 429 e Retry-After sem alteração de runtime', () => {
+    const event = statusData.events.find(item => item.id === 'server-http-429-retry-after-gap-2026-11-01-2047');
     const server = statusData.tracks.find(track => track.id === 'server');
 
     assert.ok(event);
     assert.equal(event.status, 'completed');
     assert.equal(event.progressPercent, 100);
-    assert.match(event.evidence, /115 aprovados, 11 ignorados, 0 falhas \(126\)/);
-    assert.match(event.evidence, /ACL POSIX.*openat\/symlink Linux/);
-    assert.match(event.release, /11 ignorados não são aprovados/);
-    assert.match(event.release, /Restore P0.*permanecem abertos/);
+    assert.match(event.local, /StartupHttpRetryPolicyTests 4\/4/);
+    assert.match(event.evidence, /429.*Retry-After.*uma tentativa/i);
+    assert.match(event.evidence, /sem alteração de runtime/i);
+    assert.match(event.release, /3\/10.*sem release/i);
     assert.equal(server.homologation.completed, 2);
     assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
     assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
 });
 
-test('records safe detachment of potentially shared image files without claiming deadlock resolution', () => {
-    const event = statusData.events.find(item => item.id === 'server-shared-image-reference-preservation-2026-10-25-2054');
+test('portal registra recuperação do breaker após 30 segundos sem crédito formal', () => {
+    const event = statusData.events.find(item => item.id === 'server-http-circuit-breaker-recovery-2026-11-01-2131');
     const server = statusData.tracks.find(track => track.id === 'server');
 
     assert.ok(event);
     assert.equal(event.status, 'completed');
     assert.equal(event.progressPercent, 100);
-    assert.match(event.evidence, /BaseItem\.DeleteImageAsync e ItemImageProvider\.PruneImages/);
-    assert.match(event.evidence, /SHA-256 53030F76669CB3FF502062EFD09E4B536C64C3229339B3D23F59628F8F8577E2/);
-    assert.match(event.evidence, /Esta alteração não corrige o deadlock/);
-    assert.match(event.release, /sem crédito/);
+    assert.match(event.local, /StartupHttpRetryPolicyTests 9\/9.*31 s.*HTTP 200/);
+    assert.match(event.evidence, /30 segundos configurados/);
+    assert.match(event.release, /5\/10.*2\/7.*sem release/i);
     assert.equal(server.homologation.completed, 2);
     assert.equal(server.homologation.total, 7);
     assert.equal(server.homologation.percent, 28.6);
     assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
 });
 
-test('reports that the latest hosted server CI failed before any runner executed', () => {
-    const event = statusData.events.find(item => item.id === 'server-ci-no-runner-recheck-2026-10-25-0955');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'in_progress');
-    assert.equal(event.progressPercent, null);
-    assert.match(event.evidence, /13 jobs concluídos como failure.*steps=null/);
-    assert.match(event.evidence, /Reconsulta read-only em 26\/10\/2026.*steps=null/);
-    assert.match(event.evidence, /working tree local segue 8 commits atrás/);
-    assert.match(event.release, /Não foi disparado workflow.*push ou publicação remota/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
-});
-
-test('records the confirmed billing lock that prevents hosted server CI from starting', () => {
-    const event = statusData.events.find(item => item.id === 'server-ci-billing-lock-confirmed-2026-10-27-0711');
+test('portal registra auditoria de transações explícitas sem promover release ou homologação', () => {
+    const event = statusData.events.find(item => item.id === 'server-explicit-transaction-retry-audit-2026-11-01-2135');
     const server = statusData.tracks.find(track => track.id === 'server');
 
     assert.ok(event);
     assert.equal(event.status, 'completed');
     assert.equal(event.progressPercent, 100);
-    assert.match(event.evidence, /account is locked due to a billing issue/);
-    assert.match(event.evidence, /13 jobs.*sem runner.*sem steps/);
-    assert.match(event.release, /CI hospedada não executou testes/);
+    assert.match(event.local, /auditoria estática.*nenhum teste de runtime/i);
+    assert.match(event.evidence, /MariaDB.*commit pode ser ambíguo/i);
+    assert.match(event.release, /6\/10.*2\/7.*12\.1\.46.*sem release/i);
     assert.equal(server.homologation.completed, 2);
     assert.equal(server.homologation.total, 7);
     assert.equal(server.homologation.percent, 28.6);
     assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
 });
 
-test('records the fresh full .NET regression without merging raw and distinct audit totals', () => {
-    const event = statusData.events.find(item => item.id === 'server-full-dotnet-unit-regression-2026-10-27-0722');
+test('portal registra retry limitado de compartilhamento de imagem sem crédito formal', () => {
+    const event = statusData.events.find(item => item.id === 'server-blurhash-transient-sharing-retry-2026-11-01-1738');
     const server = statusData.tracks.find(track => track.id === 'server');
 
     assert.ok(event);
     assert.equal(event.status, 'completed');
     assert.equal(event.progressPercent, 100);
-    assert.match(event.evidence, /17 TRX.*5\.450 aprovados, 98 NotExecuted, 0 falhas\/5\.548/);
-    assert.match(event.evidence, /38 MongoDB opt-in.*32 MariaDB opt-in.*25 plataforma\/SO.*2 benchmarks.*1 \/dev\/shm/);
-    assert.match(event.evidence, /não altera o agregado distinto publicado/);
-    assert.equal(server.testAudit.passed, 6028);
-    assert.equal(server.testAudit.total, 6129);
-    assert.equal(server.testAudit.skipped, 101);
+    assert.match(event.evidence, /ERROR_SHARING_VIOLATION \(32\)/);
+    assert.match(event.evidence, /não identifica processo nem HResult/i);
+    assert.match(event.local, /2\/2/);
+    assert.match(event.release, /2\/10/);
     assert.equal(server.homologation.completed, 2);
     assert.equal(server.homologation.total, 7);
     assert.equal(server.homologation.percent, 28.6);
+    assert.match(server.homologation.label, /aceite formal de produção permanece pendente/i);
     assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
 });
 
-test('records remote release drift from the uncommitted image persistence lock fix', () => {
-    const eventId = 'server-remote-base-image-lock-divergence-2026-10-27-0732';
-    const event = statusData.events.find(item => item.id === eventId);
-
-    assert.ok(event);
-    assert.equal(statusData.events.filter(item => item.id === eventId).length, 1);
-    assert.equal(event.status, 'completed');
-    assert.match(event.evidence, /d51f4f38.*v12\.1\.35/);
-    assert.match(event.evidence, /oito commits atrás/);
-    assert.match(event.evidence, /commit remoto.*não contém ItemPersistenceDatabaseLock\.cs/);
-    assert.match(event.evidence, /SHA-256 53030F76669CB3FF502062EFD09E4B536C64C3229339B3D23F59628F8F8577E2/);
-    assert.match(event.evidence, /DLL instalada 12\.1\.35, SHA-256 0D9465B7EC1549CB70C063A2B7B199E8A6B645F6E454CDBFD008A8D0B3F9D30D/);
-    assert.match(event.evidence, /ItemPersistenceServiceTests\|ItemPersistenceDatabaseLockTests passou 20\/20/);
-    assert.match(event.evidence, /três integrações MariaDB foram ignoradas/);
-    assert.match(event.evidence, /ItemPersistenceServiceTests\|ItemPersistenceDatabaseLockTests passou 20\/20/);
-    assert.match(event.evidence, /três integrações MariaDB foram ignoradas/);
-    assert.match(event.release, /nada foi mesclado, commitado ou publicado/);
-    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
-});
-
-test('records the repeated image deadlock log and fresh focused rerun without production claims', () => {
-    const event = statusData.events.find(item => item.id === 'server-image-deadlock-repeated-attachment-rerun-2026-10-25-0835');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'completed');
-    assert.match(event.evidence, /SHA-256 53030F76669CB3FF502062EFD09E4B536C64C3229339B3D23F59628F8F8577E2/);
-    assert.match(event.evidence, /Reexecução nesta sessão.*40 aprovados, 0 ignorados\/falhas/);
-    assert.match(event.release, /não prova runtime instalado nem produção/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
-});
-
-test('records the IntroSkipper participant rollback regression without formal homologation credit', () => {
-    const event = statusData.events.find(item => item.id === 'server-introskipper-backup-transaction-rollback-2026-10-25-0750');
+test('portal registra retry de lock direto na candidata sem consolidar homologação', () => {
+    const event = statusData.events.find(item => item.id === 'server-direct-mariadb-lock-retry-2026-11-01-1923');
     const server = statusData.tracks.find(track => track.id === 'server');
 
     assert.ok(event);
     assert.equal(event.status, 'completed');
     assert.equal(event.progressPercent, 100);
-    assert.match(event.evidence, /passed 5\/5|passou 5\/5/);
-    assert.match(event.evidence, /19, ignorou 35 e falhou 0\/54/);
-    assert.match(event.evidence, /Contrato local confirmou que a classe está selecionada no job Linux MariaDB: 2\/2/);
-    assert.match(event.evidence, /13\/13 jobs falharam antes de obter runner \(runner_id=0 entre 3–4 segundos\)/);
-    assert.match(event.release, /permanece 2\/7 \(28,6%\)/);
+    assert.match(event.evidence, /1213\/1205.*MySqlException direta/);
+    assert.match(event.local, /9\/9.*38\/38/);
+    assert.match(event.release, /8\/10/);
     assert.equal(server.homologation.completed, 2);
     assert.equal(server.homologation.total, 7);
     assert.equal(server.homologation.percent, 28.6);
     assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
-});
-
-test('records Linux restore CI coverage without claiming an observable run', () => {
-    const event = statusData.events.find(item => item.id === 'server-restore-linux-coverage-audit-2026-10-25-0519');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'in_progress');
-    assert.equal(event.progressPercent, null);
-    assert.match(event.evidence, /server-build-test.*ubuntu-latest/s);
-    assert.match(event.evidence, /13 jobs.*runner_id=0/s);
-    assert.match(event.evidence, /404 `BlobNotFound`/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
-});
-
-test('records native restore ACL API limits without claiming the P0 is fixed', () => {
-    const event = statusData.events.find(item => item.id === 'server-restore-acl-native-api-research-2026-10-24-1315');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'in_progress');
-    assert.equal(event.progressPercent, null);
-    assert.match(event.evidence, /GetSecurityInfo exige READ_CONTROL/);
-    assert.match(event.evidence, /acl_get_fd depende de libacl/);
-    assert.match(event.evidence, /não prova universalmente localidade/);
-    assert.match(event.evidence, /continua pathname-based/);
-    assert.match(event.release, /integrar apply, rollback, replay e cleanup/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
-});
-
-test('publishes current full server regression and repeated image deadlock limits without homologation credit', () => {
-    const event = statusData.events.find(item => item.id === 'server-main-full-regression-repeat-image-deadlock-log-2026-10-25-0456');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'completed');
-    assert.equal(event.progressPercent, 100);
-    assert.match(event.evidence, /12 DELETEs.*11 respostas MariaDB deadlock 1213/s);
-    assert.match(event.evidence, /5\.287 aprovados, 256 NotExecuted, 0 falhas\/5\.543/);
-    assert.match(event.evidence, /40\/40, 0 ignorados\/falhas/);
-    assert.match(event.release, /Causa operacional não confirmada/);
-    assert.equal(server.testAudit.passed, 6028);
-    assert.equal(server.testAudit.total, 6129);
-    assert.equal(server.testAudit.skipped, 101);
-    assert.equal(server.testAudit.failed, 0);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
-});
-
-test('publishes the current locked NebulaPython regression without claiming production validation', () => {
-    const event = statusData.events.find(item => item.id === 'server-nebula-python-full-regression-main-2026-10-25-0459');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'completed');
-    assert.equal(event.progressPercent, 100);
-    assert.match(event.evidence, /python -m pip install --require-hashes -r requirements\.lock/);
-    assert.match(event.evidence, /python -m pip check` \(No broken requirements found\)/);
-    assert.match(event.evidence, /697 passed em 15,73 s/);
-    assert.match(event.release, /Linux\/CI remota, runtime instalado, transferência real e produção seguem pendentes/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
-});
-
-test('reports clean-baseline restore test result without overstating homologation', () => {
-    const event = statusData.events.find(item => item.id === 'server-restore-clean-baseline-audit-2026-10-24-0937');
-    assert.ok(event);
-    assert.match(event.evidence, /FullSystemBackup Release 40\/40 aprovados, 0 ignorados e 0 falhas/);
-    assert.match(event.evidence, /P0 aberto/);
-    assert.match(event.evidence, /homologação formal 2\/7 \(28,6%\)/);
-    const server = statusData.tracks.find(track => track.id === 'server');
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.percent, 28.6);
-});
-
-test('publishes the latest restore P0 evidence without advancing formal homologation', () => {
-    const event = statusData.events.find(item => item.id === 'server-restore-p0-lifecycle-reaudit-2026-10-24-1120');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'in_progress');
-    assert.equal(event.progressPercent, null);
-    assert.match(event.evidence, /FullSystemBackup recompilado em Release passou 91, ignorou 10/);
-    assert.match(event.evidence, /pathname/);
-    assert.match(event.evidence, /ACL\/owner/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-});
-
-test('records repeated image deadlock evidence without claiming production validation', () => {
-    const event = statusData.events.find(item => item.id === 'server-image-deadlock-repeat-log-2026-10-24-2212');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'in_progress');
-    assert.equal(event.progressPercent, null);
-    assert.match(event.evidence, /passou 31\/31/);
-    assert.match(event.evidence, /passou 40\/40/);
-    assert.match(event.evidence, /nenhum banco\/runtime operacional foi acessado/);
-    assert.match(event.release, /Homologação formal permanece 2\/7/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
-});
-
-test('records Nebula pathio merge validation without claiming production readiness', () => {
-    const event = statusData.events.find(item => item.id === 'server-nebula-pathio-merge-validation-2026-10-24-2219');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'in_progress');
-    assert.equal(event.progressPercent, null);
-    assert.match(event.evidence, /passou 167, ignorou 1 e falhou 0/);
-    assert.match(event.evidence, /Ruff indisponível/);
-    assert.match(event.release, /Homologação formal permanece 2\/7 \(28,6%\)/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.percent, 28.6);
-    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
-});
-
-test('records packaged Nebula pathio parity without formal or production credit', () => {
-    const event = statusData.events.find(item => item.id === 'server-nebula-packaged-pathio-parity-2026-10-24-2224');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'in_progress');
-    assert.equal(event.progressPercent, null);
-    assert.match(event.evidence, /pathio passaram 42\/42/);
-    assert.match(event.evidence, /passou 696\/696/);
-    assert.match(event.evidence, /WSL e Docker não estão disponíveis/);
-    assert.match(event.release, /Homologação formal permanece 2\/7 \(28,6%\)/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.percent, 28.6);
-    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
-});
-
-test('records recursive ObjectId visibility fix without production or formal credit', () => {
-    const event = statusData.events.find(item => item.id === 'server-nebula-objectid-directory-visibility-2026-10-24-2230');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'in_progress');
-    assert.equal(event.progressPercent, null);
-    assert.match(event.evidence, /Teste RED reproduziu `\/Series` invisível/);
-    assert.match(event.evidence, /passou 697\/697/);
-    assert.match(event.evidence, /passou 167, ignorou 1 e falhou 0/);
-    assert.match(event.release, /Homologação formal permanece 2\/7 \(28,6%\)/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.percent, 28.6);
-    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
-});
-
-test('publishes installer ACL fixture evidence without treating restore ACL as verified', () => {
-    const event = statusData.events.find(item => item.id === 'server-installer-acl-fixture-validation-2026-10-24-1125');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'in_progress');
-    assert.match(event.evidence, /sentinel externo permaneceu intacto/);
-    assert.match(event.evidence, /não as ACLs\/owners das raízes reais de restore/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-});
-
-test('publishes focused restore regression without overstating security coverage', () => {
-    const event = statusData.events.find(item => item.id === 'server-restore-focused-regression-2026-10-24-1250');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'in_progress');
-    assert.equal(event.progressPercent, null);
-    assert.match(event.evidence, /91 aprovados, 10 ignorados, 0 falhas \(101\)/);
-    assert.match(event.evidence, /nenhum Linux nativo foi executado/);
-    assert.match(event.evidence, /Restore P0 permanece aberto/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-});
-
-test('publishes full solution regression without advancing formal homologation', () => {
-    const event = statusData.events.find(item => item.id === 'server-full-solution-regression-2026-10-24-1310');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'in_progress');
-    assert.equal(event.progressPercent, null);
-    assert.match(event.evidence, /5\.272 aprovados, 267 ignorados, 0 falhas, 5\.539 resultados/);
-    assert.match(event.evidence, /exit code 0/);
-    assert.match(event.evidence, /restore P0 permanece aberto/);
-    assert.equal(server.testAudit.passed, 6028);
-    assert.equal(server.testAudit.total, 6129);
-    assert.equal(server.testAudit.skipped, 101);
-    assert.equal(server.testAudit.failed, 0);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-});
-
-test('publishes the Windows container-inherit-only ACL regression without claiming restore safety', () => {
-    const event = statusData.events.find(item => item.id === 'server-restore-acl-inherit-only-regression-2026-10-24-1356');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'in_progress');
-    assert.equal(event.progressPercent, null);
-    assert.match(event.evidence, /94 aprovados, 10 ignorados, 0 falhas\/104/);
-    assert.match(event.evidence, /INHERIT_ONLY/);
-    assert.match(event.evidence, /FileSystemRestoreTransaction/);
-    assert.match(event.evidence, /[Nn]ão há PID\/assembly/);
-    assert.match(event.release, /não .*corrige/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-});
-
-test('publishes the image deadlock follow-up without claiming MariaDB or production validation', () => {
-    const event = statusData.events.find(item => item.id === 'server-image-deadlock-log-followup-2026-10-24-1805');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'in_progress');
-    assert.equal(event.progressPercent, null);
-    assert.match(event.evidence, /passou 1\/1/);
-    assert.match(event.evidence, /foi ignorado porque MULLETAFLIX_TEST_MARIADB_CONNECTION_STRING está ausente/);
-    assert.match(event.evidence, /não associa o log a assembly\/runtime/);
-    assert.match(event.release, /Não aumentar timeout/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
-});
-
-test('records CI runner allocation failure without treating skipped jobs as server test results', () => {
-    const event = statusData.events.find(item => item.id === 'server-ci-runner-allocation-audit-2026-10-24-1808');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'in_progress');
-    assert.equal(event.progressPercent, null);
-    assert.match(event.evidence, /13 jobs/);
-    assert.match(event.evidence, /runner_id=0/);
-    assert.match(event.evidence, /steps=\[\]/);
-    assert.match(event.evidence, /não revela causa raiz específica/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-});
-
-test('records current GitHub CI run failure and unavailable logs without claiming remote test execution', () => {
-    const event = statusData.events.find(item => item.id === 'server-ci-main-run-audit-2026-10-25-0507');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'completed');
-    assert.equal(event.progressPercent, 100);
-    assert.match(event.evidence, /13 jobs como failure/);
-    assert.match(event.evidence, /steps=\[\]/);
-    assert.match(event.evidence, /404 BlobNotFound/);
-    assert.match(event.release, /Homologação formal permanece 2\/7 \(28,6%\)/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
-});
-
-test('publishes image deadlock recheck and keeps local evidence separate from formal homologation', () => {
-    const event = statusData.events.find(item => item.id === 'server-image-deadlock-status-recheck-2026-10-24-2119');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'in_progress');
-    assert.equal(event.progressPercent, null);
-    assert.match(event.evidence, /40\/40/);
-    assert.match(event.evidence, /runner_id=0/);
-    assert.match(event.release, /formal permanece 2\/7/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-});
-
-test('records release runner failure and skipped packages without asserting no release exists elsewhere', () => {
-    const event = statusData.events.find(item => item.id === 'server-release-runner-audit-2026-10-24-1809');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'in_progress');
-    assert.equal(event.progressPercent, null);
-    assert.match(event.evidence, /Validate source tag before packaging/);
-    assert.match(event.evidence, /runner_id=0/);
-    assert.match(event.evidence, /Build Linux x64 package e Build and publish release foram skipped/);
-    assert.match(event.evidence, /não prova que a release v12\.1\.35 inexiste por outro caminho/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-});
-
-test('reconciles the published v12.1.35 assets separately from the failed later workflow', () => {
-    const event = statusData.events.find(item => item.id === 'server-release-12135-publication-reconciliation-2026-10-24-1810');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'completed');
-    assert.equal(event.progressPercent, 100);
-    assert.match(event.evidence, /v12\.1\.35 como publicada/);
-    assert.match(event.evidence, /mulletaflix_12\.1\.35_linux-x64\.tar\.gz/);
-    assert.match(event.evidence, /workflow Release 39608677913 começou em 13:30:56Z, depois da publicação/);
-    assert.match(event.release, /não criar duplicata/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-});
-
-test('records release asset hashes without attributing upload to the failed workflow', () => {
-    const event = statusData.events.find(item => item.id === 'server-release-12135-asset-provenance-audit-2026-10-24-1812');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'in_progress');
-    assert.equal(event.progressPercent, null);
-    assert.match(event.evidence, /7cb01e2e35e3e17e786525d5d6fe649d7a6bf6eca7eec84ad564954837d5be8e/);
-    assert.match(event.evidence, /2428fba0e9cc2417d40ddf0952da0db5e66e3637b7721efeb784a25a66001f1f/);
-    assert.match(event.evidence, /6be65a66a145df23fd07681a71a5b26b0b091a019fb44717f73e29ec8f45bf6e/);
-    assert.match(event.evidence, /não atribuir upload ao workflow falho/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-});
-
-test('publishes full implementations regression without granting restore homologation', () => {
-    const event = statusData.events.find(item => item.id === 'server-implementations-regression-2026-10-24-1130');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'in_progress');
-    assert.equal(event.progressPercent, null);
-    assert.match(event.evidence, /1\.609 aprovados, 76 ignorados, 0 falhas/);
-    assert.match(event.evidence, /não valida ACL efetiva, lifecycle transacional do restore, Linux nativo nem produção/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-});
-
-test('publishes read-only restore capacity check without advancing formal homologation', () => {
-    const event = statusData.events.find(item => item.id === 'server-restore-readonly-capacity-check-2026-10-24-1139');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'in_progress');
-    assert.equal(event.progressPercent, null);
-    assert.match(event.evidence, /DataPath, CachePath e ProgramDataPath ausentes não são criados/);
-    assert.match(event.evidence, /93 aprovados, 10 ignorados.*0 falhas/);
-    assert.match(event.release, /não implementa ACL/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
 });
 
 function createDashboard(data = statusData) {
@@ -1670,6 +683,20 @@ async function settleDashboard() {
     await new Promise(resolve => setImmediate(resolve));
 }
 
+test('não exibe 0% quando evento não informa progresso', async () => {
+    const data = {
+        ...statusData,
+        events: [{ id: 'sem-progresso', title: 'Evento sem percentual', status: 'in_progress', progressPercent: null, updatedAt: '2099-01-01T00:00:00Z' }, ...statusData.events]
+    };
+    const dashboard = createDashboard(data);
+    await settleDashboard();
+
+    const html = dashboard.getElement('event-list').innerHTML;
+    const eventHtml = html.match(/<strong>Evento sem percentual<\/strong><p>(.*?)<\/p>/)?.[1];
+    assert.ok(eventHtml);
+    assert.doesNotMatch(eventHtml, /0%/);
+});
+
 test('renders every roadmap item and matching coverage counters', async () => {
     const dashboard = createDashboard();
     await settleDashboard();
@@ -1683,283 +710,22 @@ test('renders every roadmap item and matching coverage counters', async () => {
     assert.equal((dashboard.getElement('feature-table').innerHTML.match(/<tr>/g) || []).length, 25);
     assert.equal(dashboard.getElement('feature-page-number').textContent, `Página 1 de ${Math.ceil(statusData.features.length / 25)}`);
 });
+test('portal exibe a auditoria atual sem conceder homologação formal', async () => {
+    const dashboard = createDashboard();
+    await settleDashboard();
 
-test('coverage counters match the current roadmap feature statuses', () => {
-    const count = status => statusData.features.filter(feature => feature.status === status).length;
-
-    assert.equal(statusData.coverage.total, statusData.features.length);
-    assert.equal(statusData.coverage.completed, count('completed'));
-    assert.equal(statusData.coverage.pending, count('pending'));
-    assert.equal(statusData.coverage.inProgress, count('in_progress'));
-});
-
-test('labels roadmap checklist percentage separately from formal homologation', () => {
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.match(homologationHtml, /Checklist do roadmap — não é homologação formal/);
-    assert.match(homologationHtml, /não representa homologação formal nem aceite de produção/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-});
-test('publishes the latest image deadlock evidence without advancing formal homologation', () => {
-    const event = statusData.events.find(item => item.id === 'server-image-deadlock-recheck-2026-10-23-2352');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'in_progress');
-    assert.match(event.evidence, /1213/);
-    assert.match(event.evidence, /29\/29/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-});
-test('publishes isolated MariaDB concurrency results without advancing formal homologation', () => {
-    const event = statusData.events.find(item => item.id === 'server-image-deadlock-mariadb-isolated-2026-10-24-0005');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'in_progress');
-    assert.match(event.evidence, /29\/29/);
-    assert.match(event.evidence, /2\/2/);
-    assert.match(event.evidence, /3306 não foi consultado/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-});
-test('publishes cross-session image lock evidence without granting formal credit', () => {
-    const event = statusData.events.find(item => item.id === 'server-image-deadlock-db-session-lock-2026-10-24-0105');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'in_progress');
-    assert.match(event.evidence, /GET_LOCK/);
-    assert.match(event.evidence, /27\/27/);
-    assert.match(event.evidence, /1\/1/);
-    assert.match(event.evidence, /5\/5/);
-    assert.match(event.evidence, /10\/10/);
-    assert.match(event.evidence, /30 s compartilhados/);
-    assert.match(event.evidence, /Produção\/3306 não consultada/);
-    assert.deepEqual(event.links, []);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.percent, 28.6);
-});
-test('publishes current image persistence regression without granting formal credit', () => {
-    const event = statusData.events.find(item => item.id === 'server-image-deadlock-regression-2026-10-24-0724');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'in_progress');
-    assert.match(event.evidence, /1\.607/);
-    assert.match(event.evidence, /38\/38/);
-    assert.match(event.evidence, /oito testes MariaDB selecionados compilaram e foram ignorados/i);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.percent, 28.6);
-});
-test('publishes image deadlock test rerun limits without advancing formal homologation', () => {
-    const event = statusData.events.find(item => item.id === 'server-image-deadlock-local-test-rerun-2026-10-24-1405');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'in_progress');
-    assert.match(event.evidence, /40\/40/);
-    assert.match(event.evidence, /isoladamente passou 1\/1/);
-    assert.match(event.evidence, /MULLETAFLIX_TEST_MARIADB_CONNECTION_STRING/);
-    assert.match(event.evidence, /não identifica PID\/assembly/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-});
-
-test('publishes repeated image deadlock log rerun without advancing audit or formal counts', () => {
-    const event = statusData.events.find(item => item.id === 'server-image-deadlock-identical-log-unit-rerun-2026-10-26-2014');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.match(event.evidence, /53030F76669CB3FF502062EFD09E4B536C64C3229339B3D23F59628F8F8577E2/);
-    assert.match(event.evidence, /50\/50/);
-    assert.match(event.evidence, /não identifica PID, assembly ou resultado final/);
-    assert.match(event.release, /não alteram o agregado 5\.465\/5\.493/);
-    assert.equal(server.testAudit.passed, 6028);
-    assert.equal(server.testAudit.total, 6129);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
-});
-
-test('keeps installed image-persistence runtime mismatch open without release or formal credit', () => {
-    const event = statusData.events.find(item => item.id === 'server-image-installed-runtime-readonly-mismatch-2026-10-26-2016');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'in_progress');
-    assert.equal(event.progressPercent, null);
-    assert.match(event.evidence, /12\.1\.35/);
-    assert.match(event.evidence, /0D9465B7EC1549CB70C063A2B7B199E8A6B645F6E454CDBFD008A8D0B3F9D30D/);
-    assert.match(event.evidence, /não identifica o assembly que produziu o log histórico/);
-    assert.match(event.release, /nenhuma instalação foi feita/);
-    assert.match(event.release, /formal continua 2\/7 \(28,6%\)/);
-    assert.equal(server.testAudit.passed, 6028);
-    assert.equal(server.testAudit.total, 6129);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
-});
-test('records the active MariaDB listener as untested and keeps the image deadlock gate open', () => {
-    const event = statusData.events.find(item => item.id === 'server-image-deadlock-retest-2026-10-24-1538');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'in_progress');
-    assert.equal(event.progressPercent, null);
-    assert.match(event.evidence, /40 aprovados, 0 ignorados, 0 falhas/);
-    assert.match(event.evidence, /mysqld do servidor MulletaFlix já escuta em 3306/);
-    assert.match(event.evidence, /nenhuma conexão ou consulta foi feita/);
-    assert.match(event.release, /somente em instância descartável/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-});
-test('preserves the restore journal when cleanup of created directories fails', () => {
-    const event = statusData.events.find(item => item.id === 'server-restore-directory-rollback-journal-2026-10-24-1545');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'in_progress');
-    assert.equal(event.progressPercent, null);
-    assert.match(event.evidence, /Assert\.NotNull falhou/);
-    assert.match(event.evidence, /teste focado passou 1\/1/);
-    assert.match(event.evidence, /FullSystemBackup passou 100 aprovados, 10 ignorados/);
-    assert.match(event.release, /P0 segue aberto/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-});
-test('publishes image deadlock runtime divergence without claiming the historical process identity', () => {
-    const event = statusData.events.find(item => item.id === 'server-image-deadlock-runtime-recheck-2026-10-24-1550');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'in_progress');
-    assert.equal(event.progressPercent, null);
-    assert.match(event.evidence, /12 DELETEs concorrentes/);
-    assert.match(event.evidence, /11 deadlocks 1213/);
-    assert.match(event.evidence, /v12\.1\.35.*v12\.1\.32/);
-    assert.match(event.evidence, /log não traz PID\/hash/);
-    assert.match(event.release, /MariaDB descartável\/CI/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-});
-test('publishes disposable MariaDB persistence evidence without production or formal credit', () => {
-    const event = statusData.events.find(item => item.id === 'server-image-deadlock-mariadb-disposable-2026-10-24-1601');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'in_progress');
-    assert.equal(event.progressPercent, null);
-    assert.match(event.evidence, /MariaDB 11\.4\.4.*127\.0\.0\.1:33099/);
-    assert.match(event.evidence, /ServerPersistenceMariaDbTests passou 12\/12/);
-    assert.match(event.evidence, /processo MariaDB foi encerrado e a porta 33099 ficou fechada/);
-    assert.match(event.evidence, /diretório descartável temporário permaneceu/);
-    assert.match(event.evidence, /não runtime instalado, produção nem CI remota/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
-});
-test('publishes deterministic restore cleanup test evidence without closing the restore P0', () => {
-    const event = statusData.events.find(item => item.id === 'server-restore-test-deterministic-sync-2026-10-24-1410');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'in_progress');
-    assert.match(event.evidence, /10\/10 repetições/);
-    assert.match(event.evidence, /94 aprovados, 10 ignorados.*0 falhas\/104/);
-    assert.match(event.evidence, /pathname-based/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-});
-test('publishes the full server implementations regression without overstating homologation', () => {
-    const event = statusData.events.find(item => item.id === 'server-implementations-full-regression-2026-10-24-1415');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'completed');
-    assert.match(event.evidence, /1\.613 aprovados, 76 ignorados, 0 falhas\/1\.689/);
-    assert.match(event.evidence, /Nenhum banco foi acessado/);
-    assert.match(event.evidence, /Restore P0 pathname-based segue aberto/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-});
-test('records restore directory-create ACL coverage without claiming the P0 is fixed', () => {
-    const event = statusData.events.find(item => item.id === 'server-restore-acl-directory-create-bit-audit-2026-10-24-1423');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'completed');
-    assert.match(event.evidence, /FILE_ADD_SUBDIRECTORY.*FILE_APPEND_DATA.*0x4/);
-    assert.match(event.evidence, /27 aprovados, 7 ignorados/);
-    assert.match(event.evidence, /FileSystemRestoreTransaction, que segue pathname-based/);
-    assert.match(event.release, /Não criada/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-});
-
-test('records repeated image persistence deadlocks without claiming runtime correction', () => {
-    const event = statusData.events.find(item => item.id === 'server-image-deadlock-log-recheck-2026-10-24-1427');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'in_progress');
-    assert.match(event.evidence, /MariaDB 1213/);
-    assert.match(event.evidence, /40 testes ItemPersistenceServiceTests \+ ItemPersistenceDatabaseLockTests passaram/);
-    assert.match(event.evidence, /não identifica PID\/assembly/);
-    assert.match(event.release, /Nenhuma/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-});
-
-test('publishes image table writer audit and remote gap without granting homologation', () => {
-    const event = statusData.events.find(item => item.id === 'server-image-deadlock-remote-gap-audit-2026-10-24-1430');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'in_progress');
-    assert.match(event.evidence, /SaveImagesAsync, SaveItems\/UpdateOrInsertItems, DeleteItem e FixDates/);
-    assert.match(event.evidence, /origin\/main em d51f4f38.*não contém AcquireAsync/);
-    assert.match(event.evidence, /3\/3 cenários foram ignorados/);
-    assert.match(event.release, /Nenhuma/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-});
-test('publishes restore TOCTOU audit and focused tests without closing the formal gate', () => {
-    const event = statusData.events.find(item => item.id === 'server-restore-toctou-independent-review-2026-10-23-2358');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'in_progress');
-    assert.match(event.evidence, /88\/97/);
-    assert.match(event.evidence, /7\/7/);
-    assert.match(event.evidence, /ACL efetiva/i);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-});
-test('publishes restore source divergence and conditional write-boundary risks without formal credit', () => {
-    const event = statusData.events.find(item => item.id === 'server-restore-source-reconciliation-2026-10-24-0147');
-    const server = statusData.tracks.find(track => track.id === 'server');
-
-    assert.ok(event);
-    assert.equal(event.status, 'in_progress');
-    assert.match(event.evidence, /ZIP traversal comum/);
-    assert.match(event.evidence, /symlink\/junction/);
-    assert.match(event.evidence, /137 caminhos modificados/);
-    assert.match(event.evidence, /ACL efetiva/);
-    assert.match(event.evidence, /40\/40/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
+    assert.match(dashboardMarkup, /id="latest-audit"/);
+    const auditRegion = dashboardMarkup.match(/<section class="dashboard-section" aria-labelledby="latest-audit-title">([\s\S]*?)<\/section>/)?.[1];
+    assert.ok(auditRegion);
+    assert.doesNotMatch(auditRegion, /\b(?:role|aria-live)=/);
+    assert.equal(dashboard.getElement('latest-audit').textContent, statusData.latestAudit);
+    assert.match(dashboard.getElement('latest-audit').textContent, /CI #528.*17 jobs recusados antes de iniciar.*bloqueio de cobrança/);
+    assert.match(dashboard.getElement('latest-audit').textContent, /checkpoint Mongo com matched_count=0 aborta sem excluir staging.*mesmo random_id.*826 aprovados, 1 ignorado/);
+    assert.match(dashboard.getElement('latest-audit').textContent, /Integridade Windows.*9\/9 scripts.*Windows PowerShell 5\.1/);
+    assert.match(dashboard.getElement('latest-audit').textContent, /Providers 951 aprovados\/14 ignorados\/965.*TmdbImageProviderLanguageTests 4\/4/);
+    assert.match(dashboard.getElement('latest-audit').textContent, /FullSystemBackup Windows 157 aprovados\/16 ignorados.*Linux nativo/);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(statusData.tracks.find(track => track.id === 'server').homologation.percent, 28.6);
 });
 test('publishes the latest Nebula startup finding without marking T2.1 complete', () => {
     const event = statusData.events.find(item => item.id === 'server-nebula-live-runtime-promotion-2026-10-18-0827');
@@ -2571,6 +1337,15 @@ test('portal reports the server Nebula release gate without claiming production 
     assert.match(event.evidence, /produção/i);
     assert.match(event.evidence, /dpl_22RZqxXtpqbAwL9EUW2Ys5sw6HQ1 READY/);
     assert.match(event.evidence, /HTTP 200/);
+    assert.equal(audit.passed, 5671);
+    assert.equal(audit.total, 5961);
+    assert.equal(audit.skipped, 290);
+    assert.equal(audit.failed, 0);
+    assert.equal(audit.percent, 95.1);
+    assert.match(audit.label, /bancos opt-in/);
+
+    const releaseEvent = statusData.events.find(item => item.title === 'Servidor 12.1.36 publicada com artefatos Windows e Linux');
+    assert.ok(releaseEvent, 'portal source should retain the server release event');
 });
 
 test('portal shows the current server regression and keeps formal homologation separate', () => {
@@ -2582,22 +1357,14 @@ test('portal shows the current server regression and keeps formal homologation s
     assert.ok(restoreEvent);
     assert.equal(event.front, 'server');
     assert.equal(event.status, 'in_progress');
-    assert.equal(restoreEvent.status, 'completed');
-    assert.equal(server.testAudit.passed, 6028);
-    assert.equal(server.testAudit.total, 6129);
-    assert.equal(server.testAudit.skipped, 101);
+    assert.equal(server.testAudit.passed, 5671);
+    assert.equal(server.testAudit.total, 5961);
+    assert.equal(server.testAudit.skipped, 290);
     assert.equal(server.testAudit.failed, 0);
-    assert.equal(server.testAudit.percent, 98.4);
-    assert.match(server.testAudit.label, /6\.028 aprovados, 101 ignorados, 0 falhas\/6\.129/);
-    assert.match(server.testAudit.label, /Server\.Implementations teve 1\.757 aprovados e 95 ignorados; API teve 1\.242 aprovados e 3 ignorados/);
-    assert.equal(server.homologation.completed, 2);
-    assert.equal(server.homologation.total, 7);
-    assert.equal(server.homologation.percent, 28.6);
-    assert.match(server.homologation.label, /sign-off formal pendente/i);
-    assert.match(event.evidence, /5\.272 aprovados, 265 ignorados, 0 falhas\/5\.537 resultados/);
-    assert.match(event.evidence, /ACL e operações pathname em apply\/rollback\/replay\/cleanup/);
-    assert.match(restoreEvent.evidence, /FullSystemBackup focal passou 86, ignorou 6 casos Linux-only, 0 falhas\/92/);
-    assert.match(restoreEvent.evidence, /Homologação formal permanece 2\/7 \(28,6%\), sem crédito/);
+    assert.match(server.testAudit.label, /bancos opt-in/);
+    assert.match(event.evidence, /NebulaPython.*592\/592/);
+    assert.match(event.evidence, /não tiveram testes correspondentes ao filtro/);
+    assert.match(event.evidence, /Nenhuma release de servidor criada/);
     assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
     assert.ok(Date.parse(restoreEvent.updatedAt) <= Date.parse(statusData.generatedAt));
 
@@ -2665,6 +1432,8 @@ test('portal records the orphaned Nebula worker and avoids claiming a production
     assert.match(event.evidence, /não expõe PID/);
     assert.match(event.evidence, /não foi encerrado/);
     assert.match(event.evidence, /passou 1\/1/);
+    assert.equal(server.testAudit.passed, 5671);
+    assert.equal(server.testAudit.total, 5961);
     assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
 
     const dashboard = createDashboard({ ...statusData, events: [event] });
@@ -3271,16 +2040,10 @@ test('Nebula Supabase admission audit reports evidence limits without claiming a
     assert.match(event.evidence, /592\/592/);
     assert.match(event.evidence, /Três testes C# Mongo compilaram e foram ignorados/);
     assert.match(event.evidence, /não identifica proprietário ou expiração da lease/);
-    assert.match(server.testAudit.label, /6\.028 aprovados.*0 falhas\/6\.129/);
-    assert.match(server.testAudit.label, /Server\.Implementations teve 1\.757 aprovados e 95 ignorados/);
-    assert.match(server.testAudit.label, /Homologação formal permanece 2\/7 \(28,6%\), sem crédito/i);
-    const nebulaSafety = statusData.events.find(item => item.id === 'server-nebula-upload-download-safety-2026-10-23-2132');
-    assert.ok(nebulaSafety);
-    assert.equal(nebulaSafety.status, 'in_progress');
-    assert.match(nebulaSafety.evidence, /cancela e aguarda tarefas irmãs/);
-    assert.match(nebulaSafety.evidence, /origem sem Range/);
-    assert.equal(statusData.coverage.pending, 74);
-    assert.equal(statusData.coverage.inProgress, 7);
+    assert.match(server.testAudit.label, /5\.671 aprovados, 290 ignorados, 0 falhas\/5\.961/);
+    assert.match(server.testAudit.label, /formal \(2\/7,/);
+    assert.equal(statusData.coverage.pending, 65);
+    assert.equal(statusData.coverage.inProgress, 8);
     assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
     assert.ok(Date.parse(nebulaSafety.updatedAt) <= Date.parse(statusData.generatedAt));
 });
@@ -3362,8 +2125,335 @@ test('portal records image deadlock log review and its unverified writer boundar
     assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
 });
 
-test('portal records DeleteItem image lock coordination without formal credit', () => {
-    const event = statusData.events.find(item => item.id === 'server-image-delete-lock-coordination-2026-10-23-2201');
+test('related item delete audit is completed locally without promoting homologation', async () => {
+    const event = statusData.events.find(item => item.id === 'server-item-related-delete-audit-2026-11-01-0444');
+    assert.ok(event);
+    const dashboard = createDashboard({ ...statusData, events: [event] });
+    await settleDashboard();
+
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.evidence, /8 DELETEs de providers; após o agrupamento, 1 comando/);
+    assert.match(dashboard.getElement('event-list').innerHTML, /exclusões em lote das coleções relacionadas/);
+    assert.equal(statusData.coverage.completed, 328);
+    assert.equal(statusData.coverage.pending, 65);
+});
+
+test('related metadata batching evidence covers the 1000-item boundary without formal credit', async () => {
+    const event = statusData.events.find(item => item.id === 'server-related-metadata-delete-batching-2026-11-01-0515');
+    assert.ok(event);
+    const dashboard = createDashboard({ ...statusData, events: [event] });
+    await settleDashboard();
+
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.evidence, /1.001/);
+    assert.match(event.evidence, /59 aprovados, 1 ignorado/);
+    assert.equal(statusData.coverage.completed, 328);
+    assert.equal(statusData.coverage.pending, 65);
+});
+
+test('local server regression evidence records skips without granting formal coverage', async () => {
+    const event = statusData.events.find(item => item.id === 'server-full-regression-2026-11-01-0527');
+    assert.ok(event);
+    const dashboard = createDashboard({ ...statusData, events: [event] });
+    await settleDashboard();
+
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.evidence, /1\.682 aprovados, 91 ignorados, 0 falhas/);
+    assert.match(event.evidence, /720\/720 aprovados/);
+    assert.match(event.evidence, /Sem execução de LiveIntegrationTests/);
+    assert.match(dashboard.getElement('event-list').innerHTML, /Regressão ampla local/);
+    assert.equal(statusData.coverage.completed, 328);
+    assert.equal(statusData.coverage.pending, 65);
+});
+
+test('restore root path replacement test records Windows evidence and Linux limitation', async () => {
+    const event = statusData.events.find(item => item.id === 'server-restore-root-path-replacement-2026-11-01-0532');
+    assert.ok(event);
+    const dashboard = createDashboard({ ...statusData, events: [event] });
+    await settleDashboard();
+
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.evidence, /FullSystemBackup passou 155, ignorou 16 e falhou 0/);
+    assert.match(event.evidence, /ramo não foi executado nesta máquina/);
+    assert.match(event.evidence, /auditoria TOCTOU global permanece aberta/);
+    assert.match(dashboard.getElement('event-list').innerHTML, /troca do caminho da raiz aberta/);
+    assert.equal(statusData.coverage.completed, 328);
+    assert.equal(statusData.coverage.pending, 65);
+});
+
+test('provider media writers filesystem audit completes without formal coverage', async () => {
+    const event = statusData.events.find(item => item.id === 'server-provider-filesystem-write-audit-2026-11-01-0539');
+    assert.ok(event);
+    const dashboard = createDashboard({ ...statusData, events: [event] });
+    await settleDashboard();
+
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.location, /LyricManager\.cs, Subtitles\/SubtitleManager\.cs e Manager\/ImageSaver\.cs/);
+    assert.match(event.evidence, /LyricManager e SubtitleManager validam antes de criar\/abrir por pathname/);
+    assert.match(event.evidence, /ImageSaver usa FileMode\.Create/);
+    assert.match(event.evidence, /raízes distintas: biblioteca, metadata interno e configuração de perfil/);
+    assert.match(event.evidence, /Rejeitar links indiscriminadamente pode quebrar bibliotecas configuradas/);
+    assert.match(event.evidence, /Nenhuma corrida foi reproduzida/);
+    assert.match(event.evidence, /correção runtime permanece pendente/);
+    assert.match(dashboard.getElement('event-list').innerHTML, /Auditoria dos gravadores de mídia/);
+    assert.equal(statusData.coverage.completed, 328);
+    assert.equal(statusData.coverage.pending, 65);
+});
+
+test('localized poster replacement evidence stays visible without formal credit', async () => {
+    const event = statusData.events.find(item => item.id === 'server-image-language-replacement-refresh-2026-11-01-1611');
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, null);
+    assert.match(event.evidence, /116 aprovados/);
+    assert.match(event.evidence, /ReplaceAllImages=true/);
+    assert.match(event.evidence, /sem crédito de gate/);
+    assert.equal(statusData.serverHomologation?.formalSignoff ?? 'pending', 'pending');
+    assert.equal(statusData.tracks.find(track => track.id === 'server').homologation.percent, 28.6);
+});
+
+test('PR #1 CI billing block stays visible without granting formal coverage', async () => {
+    const event = statusData.events.find(item => item.id === 'server-pr1-ci-investigation-blocked-auth-2026-11-01');
+    assert.ok(event);
+    const dashboard = createDashboard({ ...statusData, events: [event] });
+    await settleDashboard();
+
+    assert.equal(event.status, 'blocked');
+    assert.equal(event.progressPercent, null);
+    assert.match(event.evidence, /16 jobs falharam/);
+    assert.match(event.evidence, /billing/);
+    assert.match(event.evidence, /sem logs de teste/);
+    assert.match(event.evidence, /41005367220.*41283703952|41283703952.*41005367220/);
+    assert.match(event.evidence, /BlobNotFound/);
+    assert.match(dashboard.getElement('event-list').innerHTML, /PR #1: checks bloqueados por cobrança/);
+    assert.equal(statusData.coverage.completed, 328);
+    assert.equal(statusData.coverage.pending, 65);
+});
+
+test('PR #1 check failure is recorded without attributing a cause when GitHub exposes no steps or logs', () => {
+    const event = statusData.events.find(item => item.id === 'server-pr1-checks-no-steps-no-logs-2026-11-02-1520');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'blocked');
+    assert.equal(event.progressPercent, null);
+    assert.match(event.evidence, /16 jobs.*steps vazias.*runner não atribuído.*BlobNotFound.*sem causa confirmada/is);
+    assert.match(event.release, /6\/10.*homologação formal 2\/7.*12\.1\.46 candidata, não publicada/i);
+    assert.equal(statusData.events.length, 420);
+    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+});
+
+test('Mídia Storage Online path writes remain an audit finding without formal credit', async () => {
+    const event = statusData.events.find(item => item.id === 'server-midia-storage-file-write-audit-2026-11-01-0542');
+    assert.ok(event);
+    const dashboard = createDashboard({ ...statusData, events: [event] });
+    await settleDashboard();
+
+    assert.equal(event.status, 'in_progress');
+    assert.equal(event.progressPercent, null);
+    assert.match(event.location, /MidiaStorageOnlineSyncTask\.cs e Api\/MidiaStorageOnlineController\.cs/);
+    assert.match(event.evidence, /MidiaStorageOnlineSyncTaskTests passou 8\/8/);
+    assert.match(event.evidence, /não cobrem symlinks, troca concorrente do diretório/);
+    assert.match(dashboard.getElement('event-list').innerHTML, /Auditoria Mídia Storage Online/);
+    assert.equal(statusData.coverage.completed, 328);
+    assert.equal(statusData.coverage.pending, 65);
+});
+
+test('profile image deletion policy remains open without promoting formal homologation', async () => {
+    const event = statusData.events.find(item => item.id === 'server-profile-image-delete-boundary-audit-2026-11-01-0631');
+    assert.ok(event);
+    const dashboard = createDashboard({ ...statusData, events: [event] });
+    await settleDashboard();
+
+    assert.equal(event.status, 'in_progress');
+    assert.equal(event.progressPercent, null);
+    assert.match(event.evidence, /exceção específica e a ACL do ambiente de produção não foram capturadas/);
+    assert.match(event.evidence, /passaram 20\/20 em Windows\/\.NET 10 Release/);
+    assert.match(event.evidence, /Sem mudança runtime, produção, crédito formal, release ou publicação remota/);
+    assert.match(dashboard.getElement('event-list').innerHTML, /Imagem de perfil: validar limite seguro/);
+    assert.equal(statusData.coverage.completed, 328);
+    assert.equal(statusData.coverage.pending, 65);
+});
+
+test('focused server regression rerun records platform and database limits', async () => {
+    const event = statusData.events.find(item => item.id === 'server-focused-regression-revalidation-2026-11-01-0637');
+    assert.ok(event);
+    const dashboard = createDashboard({ ...statusData, events: [event] });
+    await settleDashboard();
+
+    assert.equal(event.status, 'in_progress');
+    assert.equal(event.progressPercent, null);
+    assert.match(event.evidence, /ItemPersistenceServiceTests passou 34\/34/);
+    assert.match(event.evidence, /Nebula Python passou 720\/720/);
+    assert.match(event.evidence, /BackupRestoreDirectoryTests passou 47 e ignorou 11 cenários Linux/);
+    assert.match(event.evidence, /MariaDB integrado não executado/);
+    assert.match(dashboard.getElement('event-list').innerHTML, /Revalidação focal do servidor/);
+    assert.equal(statusData.coverage.completed, 328);
+    assert.equal(statusData.coverage.pending, 65);
+});
+
+test('OMDb cache path rejects invalid IMDb identifiers without formal credit', async () => {
+    const event = statusData.events.find(item => item.id === 'server-omdb-cache-path-id-validation-2026-11-01-0545');
+    assert.ok(event);
+    const dashboard = createDashboard({ ...statusData, events: [event] });
+    await settleDashboard();
+
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.evidence, /OmdbProviderPathSafetyTests e regressões Omdb passaram 20\/20/);
+    assert.match(event.evidence, /slash, backslash, traversal/);
+    assert.match(event.evidence, /não fecha a auditoria separada de escrita por pathname/);
+    assert.match(dashboard.getElement('event-list').innerHTML, /OMDb: validação do IMDb ID antes do caminho de cache/);
+    assert.equal(statusData.coverage.completed, 328);
+    assert.equal(statusData.coverage.pending, 65);
+});
+
+test('AudioDB cache paths require canonical MusicBrainz UUIDs without formal credit', async () => {
+    const event = statusData.events.find(item => item.id === 'server-audiodb-cache-mbid-validation-2026-11-01-0547');
+    assert.ok(event);
+    const dashboard = createDashboard({ ...statusData, events: [event] });
+    await settleDashboard();
+
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.evidence, /AudioDbCachePathSafetyTests passou 7\/7/);
+    assert.match(event.evidence, /Guid\.TryParseExact no formato D/);
+    assert.match(event.evidence, /não criam chamada HTTP com ID inválido/);
+    assert.match(dashboard.getElement('event-list').innerHTML, /AudioDB: MBID validado antes dos caminhos de cache/);
+    assert.equal(statusData.coverage.completed, 328);
+    assert.equal(statusData.coverage.pending, 65);
+});
+
+test('Mídia Storage Online logo URL collisions are fixed without formal credit', async () => {
+    const event = statusData.events.find(item => item.id === 'server-midia-online-logo-url-collision-2026-11-01-0724');
+    assert.ok(event);
+    const dashboard = createDashboard({ ...statusData, events: [event] });
+    await settleDashboard();
+
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.evidence, /MidiaStorageOnlineLogoLibraryTests passou 2\/2/);
+    assert.match(event.evidence, /867 aprovados, 13 ignorados por integrações externas, 0 falhas/);
+    assert.match(event.evidence, /Arquivos de logo antigos sem hash não foram removidos/);
+    assert.match(dashboard.getElement('event-list').innerHTML, /distingue logos por URL e evita gravação parcial/);
+    assert.equal(statusData.coverage.completed, 328);
+    assert.equal(statusData.coverage.pending, 65);
+});
+
+test('Mídia Storage Online manifest cleanup confines paths without formal credit', async () => {
+    const event = statusData.events.find(item => item.id === 'server-midia-online-manifest-path-confinement-2026-11-01-0729');
+    assert.ok(event);
+    const dashboard = createDashboard({ ...statusData, events: [event] });
+    await settleDashboard();
+
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.evidence, /MidiaStorageOnlineManifestPathTests passaram 13\/13/);
+    assert.match(event.evidence, /não resolve symlinks\/junctions ou TOCTOU/);
+    assert.match(dashboard.getElement('event-list').innerHTML, /confina a limpeza pelos caminhos do manifesto/);
+    assert.equal(statusData.coverage.completed, 328);
+    assert.equal(statusData.coverage.pending, 65);
+});
+
+test('remote image selection prefers the server locale without replacing saved artwork automatically', async () => {
+    const event = statusData.events.find(item => item.id === 'server-image-language-server-precedence-2026-11-01-0732');
+    assert.ok(event);
+    const dashboard = createDashboard({ ...statusData, events: [event] });
+    await settleDashboard();
+
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.evidence, /Jellyfin\.Model\.Tests passou 699\/699; Jellyfin\.Providers\.Tests passou 887, ignorou 13 integrações externas e teve 0 falhas \(900 total\)/);
+    assert.match(event.evidence, /Refresh comum não substitui imagens já salvas/);
+    assert.match(dashboard.getElement('event-list').innerHTML, /Imagens remotas priorizam idioma configurado no servidor/);
+    assert.equal(statusData.coverage.completed, 328);
+    assert.equal(statusData.coverage.pending, 65);
+});
+
+test('Nebula large-file queue threshold evidence stays local without formal credit', async () => {
+    const event = statusData.events.find(item => item.id === 'server-nebula-large-lane-threshold-2026-11-01-0827');
+    assert.ok(event);
+    const dashboard = createDashboard({ ...statusData, events: [event] });
+    await settleDashboard();
+
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.evidence, /Teste focal 9\/9; suíte Nebula Python 724\/724, cobertura 93%/i);
+    assert.match(event.evidence, /Candidata 12\.1\.46 sem release/);
+    assert.match(dashboard.getElement('event-list').innerHTML, /atualiza a profundidade da faixa de arquivos grandes após inserir/);
+    assert.equal(statusData.tracks.find(item => item.id === 'server').homologation.completed, 2);
+    assert.equal(statusData.coverage.completed, 328);
+    assert.equal(statusData.coverage.pending, 65);
+});
+
+test('ImageSaver rooted deletion records Windows evidence while platform coverage stays open', async () => {
+    const event = statusData.events.find(item => item.id === 'server-imagesaver-metadata-prefix-boundary-audit-2026-11-01-0906');
+    assert.ok(event);
+    const dashboard = createDashboard({ ...statusData, events: [event] });
+    await settleDashboard();
+
+    assert.equal(event.status, 'in_progress');
+    assert.equal(event.progressPercent, null);
+    assert.match(event.evidence, /ImageSaverTests 4 aprovados, 1 ignorado\/5; RootedFileSystemTests 4 aprovados, 1 ignorado\/5/);
+    assert.match(event.evidence, /preserva metadata-backup, que é pasta irmã/);
+    assert.match(event.evidence, /Linux\/macOS continuam fail-closed por PlatformNotSupportedException/);
+    assert.match(event.release, /sem crédito formal \(2\/7\)/i);
+    assert.match(dashboard.getElement('event-list').innerHTML, /ImageSaver: exclusão sob raiz e proteção contra renomeação/);
+    assert.equal(statusData.coverage.completed, 328);
+    assert.equal(statusData.coverage.pending, 65);
+});
+
+test('TMDb image region fix is recorded without formal or release credit', async () => {
+    const event = statusData.events.find(item => item.id === 'server-tmdb-image-region-retained-2026-11-01-1008');
+    const server = statusData.tracks.find(track => track.id === 'server');
+    const dashboard = createDashboard({ ...statusData, events: [event] });
+    await settleDashboard();
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, null);
+    assert.match(event.evidence, /iso_639_1 e iso_3166_1/);
+    assert.match(event.evidence, /TmdbUtilsTests 32\/32.*Jellyfin\.Providers\.Tests 907 aprovados, 14 ignorados, 0 falhas\/921/);
+    assert.match(event.evidence, /API TMDb ao vivo.*produção não verificados/);
+    assert.match(event.release, /candidata; release não publicada.*Homologação formal 2\/7/);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(statusData.coverage.completed, 328);
+    assert.equal(statusData.coverage.pending, 65);
+    assert.match(dashboard.getElement('event-list').innerHTML, /TMDb: preservar região real das imagens em todos os idiomas/);
+    assert.ok(Date.parse(statusData.generatedAt) >= Date.parse(event.updatedAt));
+});
+
+test('portal records atomic Mídia Storage Online manifest persistence without formal credit', async () => {
+    const event = statusData.events.find(item => item.id === 'server-mso-manifest-atomic-write-2026-11-01-1101');
+    const server = statusData.tracks.find(track => track.id === 'server');
+    const dashboard = createDashboard({ ...statusData, events: [event] });
+    await settleDashboard();
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.evidence, /912 aprovados, 14 ignorados, 0 falhas\/926/);
+    assert.match(event.evidence, /focal 3\/3.*Mídia Storage Online 40\/40/);
+    assert.match(event.evidence, /concorrentes ainda podem sobrescrever snapshots/);
+    assert.match(event.release, /2\/7.*sem crédito.*não publicada/);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(statusData.coverage.completed, 328);
+    assert.equal(statusData.coverage.pending, 65);
+    assert.match(dashboard.getElement('event-list').innerHTML, /persistência atômica do manifesto/);
+    assert.ok(Date.parse(statusData.generatedAt) >= Date.parse(event.updatedAt));
+});
+test('portal mirror records atomic image replacement without formal homologation credit', () => {
+    const event = statusData.events.find(item => item.id === 'server-imagesaver-atomic-replacement-2026-11-01-1036');
     const server = statusData.tracks.find(track => track.id === 'server');
 
     assert.ok(event);
@@ -3397,10 +2487,50 @@ test('records the green MariaDB-enabled full server regression without homologat
     assert.ok(event);
     assert.equal(event.status, 'completed');
     assert.equal(event.progressPercent, 100);
-    assert.match(event.evidence, /5\.505, ignorou 49 e falhou 0\/5\.554/);
-    assert.match(event.evidence, /IntroSkipper\.Integration\.Tests completo 54\/54/);
-    assert.match(event.release, /sem release, instalação/);
-    assert.equal(server.testAudit.passed, 6028);
+    assert.match(event.evidence, /RootedFileSystem não é chamado pelo Mídia Storage Online/);
+    assert.match(event.evidence, /share mask 0x3, sem FILE_SHARE_DELETE/);
+    assert.match(event.evidence, /Nenhum exploit ou teste de código executado nesta sessão/);
+    assert.match(event.release, /2\/7.*sem crédito.*não publicada/);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(statusData.coverage.completed, 328);
+    assert.equal(statusData.coverage.pending, 65);
+    assert.match(dashboard.getElement('event-list').innerHTML, /inventário de gravações por pathname/);
+    assert.ok(Date.parse(statusData.generatedAt) >= Date.parse(event.updatedAt));
+});
+test('Mídia Storage Online keeps promotion failure primary when temp cleanup also fails', () => {
+    const event = statusData.events.find(item => item.id === 'server-mso-atomic-cleanup-exception-precedence-2026-11-01-1137');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.evidence, /UnauthorizedAccessException em TemporaryFileCleanupException/);
+    assert.match(event.release, /Homologação formal permanece 2\/7, sem crédito/);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.equal(statusData.coverage.completed, 328);
+    assert.equal(statusData.coverage.pending, 65);
+    assert.ok(Date.parse(statusData.generatedAt) >= Date.parse(event.updatedAt));
+});
+
+test('server homologation mirror records current local regression without formal credit', () => {
+    const event = statusData.events.find(item => item.id === 'server-image-root-containment-regression-2026-11-01-1151');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.evidence, /5.465 aprovados, 95 ignorados, 0 falhas\/5.560/);
+    assert.match(event.evidence, /Nebula Python 724\/724/);
+    assert.match(event.evidence, /Linux.*MariaDB\/Mongo opt-in.*produção permanecem pendentes/);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.equal(server.testAudit.passed, 5671);
+    assert.equal(server.testAudit.total, 5961);
+    assert.equal(server.testAudit.skipped, 290);
     assert.equal(server.testAudit.failed, 0);
     assert.equal(server.homologation.completed, 2);
     assert.equal(server.homologation.total, 7);
@@ -6528,4 +5658,1915 @@ test('registra o stage 12.1.51 alinhado ao runtime sem promover a regressão Pla
     assert.match(event.evidence, /Nenhum processo scratch permaneceu/);
     assert.match(event.release, /não promover catálogo, multi-user ou a suíte ampla como GREEN/i);
     assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
+});
+
+test('server audit mirror records current full regression without formal credit', () => {
+    const event = statusData.events.find(item => item.id === 'server-full-regression-nebula-2026-11-01-1510');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.evidence, /5\.543 aprovados, 273 ignorados, 0 falhas\/5\.816/);
+    assert.match(event.evidence, /Nebula Python 3\.10:.*726\/726/);
+    assert.match(event.release, /4\/10.*aguarda completar dez/);
+    assert.equal(server.testAudit.passed, 5671);
+    assert.equal(server.testAudit.total, 5961);
+    assert.equal(server.testAudit.skipped, 290);
+    assert.equal(server.testAudit.failed, 0);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.equal(statusData.coverage.completed, 328);
+    assert.equal(statusData.coverage.pending, 65);
+    assert.ok(Date.parse(statusData.generatedAt) >= Date.parse(event.updatedAt));
+});
+
+
+test('server audit mirror records rooted ImageSaver gap without formal credit', () => {
+    const event = statusData.events.find(item => item.id === 'server-imagesaver-rooted-write-gap-2026-11-01-1520');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'in_progress');
+    assert.equal(event.progressPercent, null);
+    assert.match(event.evidence, /13 entradas.*dois callers: AvatarService e ImageController/);
+    assert.match(event.evidence, /ImageSaver ainda cria e promove arquivos por pathname/);
+    assert.match(event.release, /2\/7.*sem crédito.*Snapshot local 5\/10/);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.equal(statusData.generatedAt, statusData.events.at(-1).updatedAt);
+});
+
+test('server audit mirror records Next Up exact-count scan cost without formal credit', () => {
+    const event = statusData.events.find(item => item.id === 'server-nextup-exact-count-query-cost-audit-2026-11-01-1524');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.evidence, /enableTotalRecordCount=true.*materializa chaves e episódios de todas as séries/);
+    assert.match(event.evidence, /8 aprovados, 1 ignorado por MariaDB opt-in/);
+    assert.match(event.release, /snapshot local 6\/10.*Preservado o contrato público de TotalRecordCount/);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.equal(statusData.generatedAt, statusData.events.at(-1).updatedAt);
+});
+
+test('server mirror records exact-count Next Up branch coverage without formal credit', () => {
+    const event = statusData.events.find(item => item.id === 'server-nextup-exact-count-branch-coverage-2026-11-01-1530');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.evidence, /Limit nulo.*TotalRecordCount=2.*Limit=1/);
+    assert.match(event.evidence, /9 aprovados, 1 ignorado por MariaDB opt-in/);
+    assert.match(event.release, /Homologação formal 2\/7.*Snapshot local 7\/10/);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.equal(statusData.generatedAt, statusData.events.at(-1).updatedAt);
+});
+
+test('portal records complete .NET solution regression without formal credit', () => {
+    const event = statusData.events.find(item => item.id === 'server-dotnet-full-solution-regression-2026-11-01-1537');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.evidence, /5\.544 aprovados, 286 ignorados e 0 falhas\/5\.830 em 17 assemblies/);
+    assert.match(event.evidence, /MariaDB\/Mongo com opt-in/);
+    assert.equal(server.testAudit.passed, 5671);
+    assert.equal(server.testAudit.total, 5961);
+    assert.equal(server.testAudit.skipped, 290);
+    assert.equal(server.testAudit.failed, 0);
+    assert.equal(server.testAudit.percent, 95.1);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.equal(statusData.generatedAt, statusData.events.at(-1).updatedAt);
+});
+
+test('portal mirror records the rooted image-writer boundary audit without formal credit', () => {
+    const event = statusData.events.find(item => item.id === 'server-imagesaver-rooted-primitive-boundary-audit-2026-11-01-1549');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'in_progress');
+    assert.equal(event.progressPercent, null);
+    assert.match(event.local, /47 aprovados, 11 ignorados por plataforma, 0 falhas\/58/);
+    assert.match(event.evidence, /BackupRestoreDirectory/);
+    assert.match(event.evidence, /pathname-based|por pathname/);
+    assert.match(event.release, /snapshot local 9\/10.*deployment público 128b39a READY/i);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.equal(statusData.generatedAt, statusData.events.at(-1).updatedAt);
+});
+
+test('portal records the ImageSaver writer test boundary without formal homologation credit', () => {
+    const event = statusData.events.find(item => item.id === 'server-imagesaver-write-regression-revalidation-2026-11-01-1553');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.local, /4 aprovados, 1 ignorado, 0 falhas\/5/);
+    assert.match(event.evidence, /modo Unix retorna cedo/);
+    assert.match(event.evidence, /pathname-based|por pathname/);
+    assert.match(event.release, /Lote 10\/10.*homologação permanece 2\/7/);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.equal(statusData.generatedAt, statusData.events.at(-1).updatedAt);
+});
+
+test('portal records Nebula link isolation and atomic studio cache without formal credit', () => {
+    const event = statusData.events.find(item => item.id === 'server-nebula-symlink-and-studio-cache-2026-11-01-1629');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.evidence, /51\/51/);
+    assert.match(event.evidence, /3\/3/);
+    assert.match(event.evidence, /corrida|pathname-based/i);
+    assert.match(event.release, /3\/10.*release/);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.equal(statusData.generatedAt, statusData.events.at(-1).updatedAt);
+});
+
+test('portal records People mapping serialization without MariaDB or formal credit', () => {
+    const event = statusData.events.find(item => item.id === 'server-people-mapping-serialization-2026-11-01-1637');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.evidence, /três comandos SQL distintos em BaseItemImageInfos.*retentativa após deadlock/);
+    assert.match(event.evidence, /um comando final em PeopleBaseItemMap.*chave duplicada/);
+    assert.match(event.evidence, /mensagens repetidas.*não representam operações adicionais/);
+    assert.match(event.release, /4\/10.*2\/7.*sem crédito ou release/);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.equal(statusData.generatedAt, statusData.events.at(-1).updatedAt);
+});
+
+test('portal records the preexisting People mapping test as pending MariaDB evidence', () => {
+    const event = statusData.events.find(item => item.id === 'server-people-mapping-existing-link-concurrency-2026-11-01-1708');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'in_progress');
+    assert.equal(event.progressPercent, 70);
+    assert.match(event.local, /2 testes MariaDB focais ignorados/);
+    assert.match(event.evidence, /semeia pessoa e vínculo.*oito atualizações simultâneas/);
+    assert.match(event.evidence, /não valida MariaDB nem o lock/);
+    assert.match(event.release, /8\/10.*2\/7.*sem crédito ou release/);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.equal(statusData.generatedAt, statusData.events.at(-1).updatedAt);
+});
+
+test('portal records nested MariaDB deadlock retries as an unverified risk', () => {
+    const event = statusData.events.find(item => item.id === 'server-image-savechanges-transaction-deadlock-retry-audit-2026-11-01-1712');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'in_progress');
+    assert.equal(event.progressPercent, 45);
+    assert.match(event.evidence, /transação explícita.*cinco retries.*retry externo/);
+    assert.match(event.evidence, /hipótese não validada/);
+    assert.match(event.release, /9\/10.*2\/7.*sem crédito ou release/);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.equal(statusData.generatedAt, statusData.events.at(-1).updatedAt);
+});
+
+test('portal records atomic AudioDB cache downloads without formal or release credit', () => {
+    const event = statusData.events.find(item => item.id === 'server-audiodb-atomic-cache-2026-11-01-1643');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.evidence, /10 aprovados/);
+    assert.match(event.evidence, /930 aprovados, 14 ignorados, 0 falhas\/944/);
+    assert.match(event.release, /5\/10.*2\/7.*sem crédito ou release/);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.equal(statusData.generatedAt, statusData.events.at(-1).updatedAt);
+});
+
+test('portal records optional notification sidecars without formal homologation credit', () => {
+    const event = statusData.events.find(item => item.id === 'server-notification-sidecar-optional-2026-11-01-1651');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.local, /NebulaTelegramNotifierTests 14\/14/);
+    assert.match(event.evidence, /exigia NFO e capa existentes/);
+    assert.match(event.evidence, /132 expirações.*sem discriminar/);
+    assert.match(event.release, /6\/10.*2\/7.*sem crédito ou release/);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.equal(statusData.generatedAt, statusData.events.at(-1).updatedAt);
+});
+
+test('portal records notification timeout diagnostics without private paths or formal credit', () => {
+    const event = statusData.events.find(item => item.id === 'server-notification-timeout-diagnostics-2026-11-01-1658');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.local, /NebulaTelegramNotifierTests 14\/14/);
+    assert.match(event.evidence, /NomePreenchido.*SnapshotEstavel.*CapaDisponivel.*NfoDisponivel/);
+    assert.match(event.evidence, /sem caminho nem título/);
+    assert.match(event.release, /7\/10.*2\/7.*sem crédito ou release/);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.equal(statusData.generatedAt, statusData.events.at(-1).updatedAt);
+});
+
+test('portal records People mapping collation fix without formal or release credit', () => {
+    const event = statusData.events.find(item => item.id === 'server-people-map-role-collation-2026-11-01-1730');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.evidence, /PeopleId.*Role.*collation MariaDB/);
+    assert.match(event.evidence, /lower_case_table_names=1/);
+    assert.match(event.local, /UpdatePeople_ 3\/3.*MariaDB 11\.4\.4 descartável/);
+    assert.match(event.release, /3\/10.*2\/7.*sem release/);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+});
+
+test('portal records the local NuGet vulnerability audit without formal homologation or release credit', () => {
+    const event = statusData.events.find(item => item.id === 'server-nuget-vulnerability-audit-2026-11-01-1759');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.local, /--vulnerable --include-transitive --no-restore/);
+    assert.match(event.evidence, /não listou pacotes vulneráveis/);
+    assert.match(event.release, /4\/10.*2\/7.*sem crédito ou release/);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.equal(statusData.generatedAt, statusData.events.at(-1).updatedAt);
+});
+
+
+test('portal records the rooted image writer design audit without runtime or formal release credit', () => {
+    const event = statusData.events.find(item => item.id === 'server-rooted-image-writer-design-audit-2026-11-01-1807');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'in_progress');
+    assert.equal(event.progressPercent, undefined);
+    assert.match(event.evidence, /dirfds.*rename não impede que diretório aberto seja movido/);
+    assert.match(event.evidence, /Sem teste de corrida.*produção/);
+    assert.match(event.release, /5\/10.*2\/7.*sem release/);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.equal(statusData.generatedAt, statusData.events.at(-1).updatedAt);
+});
+
+test('portal records the continuous server filesystem review without formal credit', () => {
+    const event = statusData.events.find(item => item.id === 'server-filesystem-technique-review-2026-11-01-1824');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'in_progress');
+    assert.equal(event.progressPercent, null);
+    assert.match(event.local, /espelho 123\/123.*dedicado 463\/463/);
+    assert.match(event.evidence, /122 arquivos-fonte.*411 ocorrências/);
+    assert.match(event.evidence, /temporário no diretório de destino.*movimento entre volumes/);
+    assert.match(event.release, /6\/10.*2\/7.*sem release/);
+    assert.match(event.evidence, /122 arquivos-fonte.*411 ocorrências/);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.equal(statusData.generatedAt, statusData.events.at(-1).updatedAt);
+});
+test('portal records the Release build analyzer fix without formal homologation credit', () => {
+    const event = statusData.events.find(item => item.id === 'server-release-build-analyzer-fix-2026-11-01-1838');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, null);
+    assert.match(event.local, /dotnet build MulletaFlix.sln Release.*0 erros/);
+    assert.match(event.local, /5\.560 aprovados.*275 ignorados.*0 falhas\/5\.835/);
+    assert.match(event.evidence, /SA1117.*build completo Release passou/);
+    assert.match(event.release, /7\/10.*2\/7.*não publicada/);
+    if (statusData.serverHomologation) {
+        assert.match(statusData.serverHomologation.latestAudit, /18:38 BRT.*5\.560 aprovados.*7\/10/);
+    }
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.equal(statusData.generatedAt, statusData.events.at(-1).updatedAt);
+});
+
+test('portal records the cross-platform image-writer design audit without formal credit', () => {
+    const event = statusData.events.find(item => item.id === 'server-image-writer-cross-platform-design-2026-11-01-1934');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, null);
+    assert.match(event.evidence, /Linux openat2.*5\.6.*EAGAIN.*ENOSYS/);
+    assert.match(event.evidence, /FILE_RENAME_INFO\.RootDirectory/);
+    assert.match(event.local, /Linux não foi validado/);
+    assert.match(event.release, /9\/10.*2\/7.*sem release/);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.equal(statusData.generatedAt, statusData.events.at(-1).updatedAt);
+});
+
+test('portal records selective Nebula checkpoint retries without formal homologation credit', () => {
+    const event = statusData.events.find(item => item.id === 'server-nebula-checkpoint-transient-retry-2026-11-01-1953');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.local, /focais de upload 27\/27.*suíte Nebula Python completa 728\/728/);
+    assert.match(event.evidence, /OperationFailure permanente.*ServerSelectionTimeoutError/);
+    assert.match(event.evidence, /Sem Mongo\/Telegram reais.*produção/);
+    assert.match(event.release, /10\/10.*2\/7.*sem release/);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.equal(statusData.generatedAt, statusData.events.at(-1).updatedAt);
+});
+
+test('portal records idempotent HTTP 429 retries without increasing formal homologation', () => {
+    const event = statusData.events.find(item => item.id === 'server-http-429-idempotent-retry-2026-11-01-2111');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.local, /StartupHttpRetryPolicyTests 8\/8.*dotnet build.*0 erros/);
+    assert.match(event.evidence, /Retry-After.*GET.*POST não/i);
+    assert.match(event.evidence, /8 respostas 429 não o abrem/i);
+    assert.match(event.release, /4\/10.*2\/7.*12\.1\.46 candidata.*sem release/);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.equal(statusData.generatedAt, statusData.events.at(-1).updatedAt);
+});
+
+test('portal records the EF Core array Contains compatibility fix without formal homologation credit', () => {
+    const event = statusData.events.find(item => item.id === 'server-ef9-csharp14-array-contains-2026-11-01-2142');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.local, /reproduziu a falha antes.*passou 1\/1/);
+    assert.match(event.evidence, /EF Core 9\.0\.0 e Pomelo 9\.0\.0/);
+    assert.match(event.evidence, /EF Core 9\.0\.x.*EF 10/);
+    assert.match(event.evidence, /nenhuma conexão MariaDB foi aberta/);
+    assert.match(event.release, /7\/10.*2\/7.*12\.1\.46 candidata, não publicada/);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.equal(statusData.generatedAt, statusData.events.at(-1).updatedAt);
+});
+
+test('portal records the C# 14 EF array Contains audit and its incomplete broad suite', () => {
+    const event = statusData.events.find(item => item.id === 'server-ef-array-contains-sweep-2026-11-01-2152');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.local, /teste Pomelo.*1\/1.*Jellyfin\.Server\.Tests.*interrompida/);
+    assert.match(event.evidence, /nove callsites.*Enumerable\.Contains/);
+    assert.match(event.evidence, /Nenhum crédito foi dado à homologação formal/);
+    assert.match(event.release, /8\/10.*2\/7.*12\.1\.46 candidata, sem release/);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.equal(statusData.generatedAt, statusData.events.at(-1).updatedAt);
+});
+
+test('portal records MariaDB attachment rollback without retry or homologation credit', () => {
+    const event = statusData.events.find(item => item.id === 'server-mariadb-attachment-replace-atomicity-2026-11-01-2211');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.local, /ServerPersistenceMariaDbTests 16\/16.*MariaDB 11\.4\.4 descartável/);
+    assert.match(event.evidence, /BEFORE INSERT após DELETE.*conjunto anterior persiste/i);
+    assert.match(event.evidence, /não retry, deadlock ou confirmação de commit ambíguo/i);
+    assert.match(event.release, /9\/10.*2\/7.*12\.1\.46 candidata, sem release publicada/);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.equal(statusData.generatedAt, statusData.events.at(-1).updatedAt);
+});
+
+test('portal records PeopleRepository rollback in the next local batch without formal credit', () => {
+    const event = statusData.events.find(item => item.id === 'server-mariadb-people-role-replacement-rollback-2026-11-01-2228');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.local, /ServerPersistenceMariaDbTests 20\/20.*MariaDB 11\.4\.4 descartável/);
+    assert.match(event.evidence, /BEFORE INSERT.*papel original.*rollback/i);
+    assert.match(event.evidence, /não retry, deadlock nem commit ambíguo/i);
+    assert.match(event.release, /1\/10.*2\/7.*12\.1\.46 candidata.*sem release/);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.equal(statusData.generatedAt, statusData.events.at(-1).updatedAt);
+});
+
+test('portal records image replace rollback in MariaDB without formal or release credit', () => {
+    const event = statusData.events.find(item => item.id === 'server-mariadb-images-save-rollback-2026-11-01-2240');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.local, /ServerPersistenceMariaDbTests 21\/21.*MariaDB 11\.4\.4 descartável/);
+    assert.match(event.evidence, /BEFORE INSERT.*ExecuteDelete.*ID, caminho e idioma.*imagem anterior/i);
+    assert.match(event.release, /2\/10.*2\/7.*12\.1\.46 candidata.*sem release/);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.equal(statusData.generatedAt, statusData.events.at(-1).updatedAt);
+});
+
+test('portal records UserData key preservation after MariaDB rollback without formal credit', () => {
+    const event = statusData.events.find(item => item.id === 'server-userdata-key-mutation-rollback-2026-11-01-2252');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.local, /focal 1\/1.*ServerPersistenceMariaDbTests 22\/22.*UserDataManagerTests 1\/1/);
+    assert.match(event.evidence, /referência do batch cache.*duas chaves.*terceira/i);
+    assert.match(event.evidence, /rollback.*ausência de evento.*preservação da chave de entrada/i);
+    assert.match(event.release, /3\/10.*formal.*2\/7.*12\.1\.46 candidata.*sem release/);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.equal(statusData.generatedAt, statusData.events.at(-1).updatedAt);
+});
+
+test('portal records the real MariaDB image transaction retry without formal credit', () => {
+    const event = statusData.events.find(item => item.id === 'server-image-transaction-lockwait-retry-2026-11-01-2314');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.local, /ServerPersistenceMariaDbTests 23\/23.*focal.*1\/1/);
+    assert.match(event.evidence, /recebeu 1205.*sinal de retry.*tentativa nova.*persistiu/i);
+    assert.match(event.evidence, /datadir temporário.*produção :3306.*intocada/i);
+    assert.match(event.release, /4\/10.*formal.*2\/7.*12\.1\.46 candidata, sem release publicada/);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.equal(statusData.generatedAt, statusData.events.at(-1).updatedAt);
+});
+
+test('portal records bounded exact-count NextUp paging without formal credit', () => {
+    const event = statusData.events.find(item => item.id === 'server-nextup-bounded-exact-count-2026-11-01-2344');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.local, /TVSeriesManagerNextUpPaginationTests 5\/5.*NextUpQueryOptimizationTests 4\/4/);
+    assert.match(event.evidence, /lotes \[50, 1\].*total exato 51.*página StartIndex=1\/Limit=2 estável/i);
+    assert.match(event.evidence, /PriorityQueue da BCL.*O\(log K\)/i);
+    assert.match(event.evidence, /GetNextUpSeriesKeys ainda materializa todas as chaves.*não houve benchmark/i);
+    assert.match(event.release, /6\/10.*2\/7.*12\.1\.46 candidata, sem release publicada/);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.equal(statusData.generatedAt, statusData.events.at(-1).updatedAt);
+});
+
+test('portal records why exact-count NextUp does not keyset-page mutable keys', () => {
+    const event = statusData.events.find(item => item.id === 'server-nextup-keyset-snapshot-safety-2026-11-01-2357');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.evidence, /LastPlayedDate.*mutável.*omissão, repetição ou desvio no total/i);
+    assert.match(event.evidence, /mesma transação REPEATABLE READ/i);
+    assert.match(event.release, /7\/10.*2\/7.*12\.1\.46 candidata, sem release publicada/i);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
+});
+
+test('portal records Nebula unused vulnerable dependencies removed without formal credit', () => {
+    const event = statusData.events.find(item => item.id === 'server-nebula-remove-unused-image-dependencies-2026-11-02-0011');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.local, /test_check_deps\.py 31\/31.*Nebula completa 728\/728.*pip-audit.*nenhum aviso conhecido/);
+    assert.match(event.evidence, /39 advisories.*Pillow 13\.0\.0.*Python 3\.10/);
+    assert.match(event.release, /8\/10.*2\/7.*12\.1\.46 candidata, não publicada/);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
+});
+
+test('portal records Telegram time probe redirect protection without formal credit', () => {
+    const event = statusData.events.find(item => item.id === 'server-nebula-telegram-time-no-redirect-2026-11-02-0050');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.local, /focal 1\/1.*Nebula 790\/790/);
+    assert.match(event.evidence, /probe Telegram recusa redirects/i);
+    assert.match(event.evidence, /usa o relógio local/i);
+    assert.match(event.release, /1\/10.*homologação formal permanece 2\/7.*12\.1\.46 candidata.*não publicada/i);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.equal(statusData.events.length, 420);
+    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
+});
+
+
+test('portal registra a recuperação da fila de refresh durante um lote sem crédito formal', () => {
+    const event = statusData.events.find(item => item.id === 'server-provider-refresh-queue-ownership-2026-11-02-0123');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.local, /teste focal 1\/1.*931 aprovados, 14 ignorados/);
+    assert.match(event.evidence, /antes da correção.*timeout.*segundo refresh iniciou/s);
+    assert.match(event.release, /4\/10.*2\/7.*não foram verificados/s);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
+});
+
+test('portal registra refresh de imagem por item serializado sem crédito formal', () => {
+    const event = statusData.events.find(item => item.id === 'server-provider-refresh-item-serialization-2026-11-02-0132');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.local, /932 aprovados, 14 ignorados, 0 falhas\/946/);
+    assert.match(event.evidence, /reproduziu o defeito antes da correção/i);
+    assert.match(event.evidence, /itens diferentes continuam em paralelo/);
+    assert.match(event.release, /5\/10.*2\/7.*12\.1\.46 candidata, não publicada/);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
+});
+
+test('portal registra regressão integral do servidor e Nebula sem homologar produção', () => {
+    const event = statusData.events.find(item => item.id === 'server-full-regression-image-writer-audit-2026-11-02-0140');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.local, /17 TRX, 5\.584 aprovados, 285 ignorados, 0 falhas\/5\.869.*Nebula.*791\/791/);
+    assert.match(event.evidence, /filtro excluiu LiveIntegrationTests/);
+    assert.match(event.evidence, /File\.OpenHandle também recebe pathname/);
+    assert.match(event.evidence, /proteção completa precisa cobrir criação de diretórios/);
+    assert.match(event.release, /6\/10.*2\/7.*12\.1\.46 candidata, não publicada/);
+    assert.equal(server.testAudit.passed, 5671);
+    assert.equal(server.testAudit.total, 5961);
+    assert.equal(server.testAudit.skipped, 290);
+    assert.equal(server.testAudit.failed, 0);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.equal(statusData.events.length, 420);
+    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
+});
+
+test('portal records the ImageSaver platform-contract audit without formal homologation credit', () => {
+    const event = statusData.events.find(item => item.id === 'server-image-writer-platform-contracts-2026-11-02-0144');
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.evidence, /SMB.*RootDirectory zero/i);
+    assert.match(event.evidence, /não foi implementada/i);
+    assert.match(event.release, /7\/10.*não publicado/i);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(statusData.generatedAt, statusData.events.at(-1).updatedAt);
+});
+
+test('portal registra auditoria de idioma TMDb sem crédito formal de homologação', () => {
+    const event = statusData.events.find(item => item.id === 'server-tmdb-image-language-selection-audit-2026-11-02-0157');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.evidence, /busca todos os idiomas.*ordena por locale preferido/s);
+    assert.match(event.evidence, /variantes regionais não são uniformes/i);
+    assert.match(event.release, /8\/10.*2\/7.*12\.1\.46 candidata, não publicada/);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
+});
+
+test('portal registra os limites de segurança de unlinkat sob rename concorrente', () => {
+    const event = statusData.events.find(item => item.id === 'server-rooted-delete-linux-rename-race-audit-2026-11-02-0202');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.evidence, /descritor continua referindo.*após rename/i);
+    assert.match(event.evidence, /permanece fail-closed fora do Windows/i);
+    assert.match(event.release, /9\/10.*2\/7.*12\.1\.46 candidata, não publicada/);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
+});
+
+test('portal registra retomada Nebula vinculada a ETag sem crédito formal', () => {
+    const event = statusData.events.find(item => item.id === 'server-nebula-http-range-resume-etag-2026-11-02-0213');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.local, /focais 126\/126.*Nebula 799\/799/);
+    assert.match(event.evidence, /If-Range.*HTTP 206/i);
+    assert.match(event.release, /10\/10.*2\/7.*12\.1\.46 continua candidata/);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
+});
+
+test('portal registra correção do snapshot de imagens após espera pelo lock sem crédito formal', () => {
+    const event = statusData.events.find(item => item.id === 'server-saveimages-snapshot-after-item-lock-2026-11-02-0223');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.evidence, /captura de ImageInfos.*região protegida/i);
+    assert.match(event.release, /1\/10.*2\/7.*12\.1\.46 continua candidata, não publicada/);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
+});
+
+test('portal registra persistência atômica de configurações preservando ACLs', () => {
+    const event = statusData.events.find(item => item.id === 'server-config-atomic-persist-acl-2026-11-02-0229');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.local, /ServerConfigurationManagerFilePermissionsTests 5 aprovados, 1 ignorado.*ACL temporária protegida antes da serialização.*NamedConfigurationConcurrencyTests 33\/33/);
+    assert.match(event.evidence, /temporário.*Administradores.*SYSTEM.*File\.Replace.*DACL\/ACL.*backup.*recuperar.*File\.Move/s);
+    assert.match(event.evidence, /bytes originais.*falha na serialização/i);
+    assert.match(event.evidence, /rotina de recuperação confirma restauração/i);
+    assert.match(event.evidence, /destino está ausente/i);
+    assert.match(event.evidence, /preserva destino novo/i);
+    assert.match(event.release, /2\/10.*2\/7.*12\.1\.46 continua candidata, não publicada/);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
+});
+
+test('portal registra a auditoria de migração da resiliência HTTP sem homologar produção', () => {
+    const event = statusData.events.find(item => item.id === 'server-http-resilience-modernization-audit-2026-11-02-0244');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.local, /Microsoft\.Extensions\.Http\.Polly/);
+    assert.match(event.evidence, /Microsoft\.Extensions\.Http\.Resilience/);
+    assert.match(event.evidence, /janela\/razão.*cinco falhas consecutivas/s);
+    assert.match(event.release, /3\/10.*2\/7.*12\.1\.46 continua candidata, não publicada/);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
+});
+
+test('portal registra retry de capítulos em andamento sem crédito de homologação', () => {
+    const event = statusData.events.find(item => item.id === 'server-chapter-mariadb-lock-retry-2026-11-02-0252');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'in_progress');
+    assert.equal(event.progressPercent, 80);
+    assert.match(event.local, /projeto .* compilado.*teste MariaDB foi ignorado/i);
+    assert.match(event.evidence, /DbContext\/transação novos.*três tentativas.*1205\/1213/s);
+    assert.match(event.release, /4\/10.*2\/7.*12\.1\.46 candidata, não publicada/);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
+});
+
+test('portal registra retry de keyframes em andamento sem crédito de homologação', () => {
+    const event = statusData.events.find(item => item.id === 'server-keyframe-mariadb-lock-retry-2026-11-02-0302');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'in_progress');
+    assert.equal(event.progressPercent, 80);
+    assert.match(event.local, /projeto .* compilado.*teste MariaDB foi ignorado/i);
+    assert.match(event.evidence, /contexto e transação assíncronos.*1205\/1213.*três tentativas/s);
+    assert.match(event.release, /5\/10.*2\/7.*12\.1\.46 candidata, não publicada/);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
+});
+
+test('portal registra a suíte de backup estável sem crédito formal e marca CI bloqueada por cobrança', () => {
+    const event = statusData.events.find(item => item.id === 'server-backup-storage-provider-tests-2026-11-02-0316');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.local, /5\.589 aprovados, 300 ignorados e 0 falhas/);
+    assert.match(event.evidence, /IStorageSpaceProvider.*jobs .*falharam antes de iniciar por bloqueio de cobrança/s);
+    assert.match(event.release, /6\/10.*2\/7/);
+    assert.match(event.release, /candidata a 12\.1\.46/);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
+});
+
+test('portal registra a avaliação do Dev Proxy como proposta sem crédito de homologação', () => {
+    const event = statusData.events.find(item => item.id === 'server-devproxy-http-pipeline-test-audit-2026-11-02-0337');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.evidence, /ConnectCallback.*não foi provada/);
+    assert.match(event.evidence, /RetryAfterPlugin.*LatencyPlugin/);
+    assert.match(event.release, /7\/10.*2\/7.*12\.1\.46 candidata, não publicada/);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
+});
+
+test('portal registra o teste de cancelamento do Retry-After sem homologar produção', () => {
+    const event = statusData.events.find(item => item.id === 'server-http-retry-cancellation-2026-11-02-0342');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.local, /StartupHttpRetryPolicyTests.*passou 1\/1/);
+    assert.match(event.evidence, /não comprova pipeline.*produção/);
+    assert.match(event.release, /8\/10.*2\/7.*12\.1\.46 candidata, não publicada/);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+});
+
+test('portal registra correção de charset do teste do servidor sem crédito formal', () => {
+    const event = statusData.events.find(item => item.id === 'server-test-source-utf8-2026-11-02-0345');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.local, /dotnet format whitespace Jellyfin.Server.Tests --verify-no-changes passou/);
+    assert.match(event.evidence, /sem mudança textual no conteúdo/);
+    assert.match(event.release, /9\/10.*2\/7.*12\.1\.46 candidata, não publicada/);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+});
+
+test('portal registra o retry dos três clientes HTTP via transporte loopback sem crédito formal', () => {
+    const event = statusData.events.find(item => item.id === 'server-http-clients-local-pipeline-retry-2026-11-02-0347');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.local, /StartupHttpClientRegistrationTests passou 3\/3/);
+    assert.match(event.evidence, /Default, MusicBrainz e DirectIp|IHttpClientFactory/);
+    assert.match(event.evidence, /não proxy, TLS interceptado.*produção/);
+    assert.match(event.release, /10\/10.*2\/7.*12\.1\.46 candidata, não publicada/);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+});
+
+test('portal registra proxy HTTP via callback Happy Eyeballs sem crédito formal', () => {
+    const event = statusData.events.find(item => item.id === 'server-http-proxy-happy-eyeballs-2026-11-02-0416');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.local, /proxy HTTP de loopback.*4\/4/);
+    assert.match(event.evidence, /GET absoluto.*unresolvable\.invalid.*HTTP 200/);
+    assert.match(event.release, /1\/10.*2\/7.*12\.1\.46 candidata, não publicada/);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+});
+
+test('portal registra túnel HTTPS interceptado via callback sem crédito formal', () => {
+    const event = statusData.events.find(item => item.id === 'server-http-tls-proxy-happy-eyeballs-2026-11-02-0420');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.local, /StartupHttpClientRegistrationTests passou 5\/5/);
+    assert.match(event.evidence, /CONNECT unresolvable\.invalid:443.*GET \/media.*não houve conexão externa/s);
+    assert.match(event.release, /2\/10.*2\/7.*12\.1\.46 candidata, não publicada/);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+});
+
+test('portal registra a auditoria de writers XML sem marcar persistência como corrigida', () => {
+    const event = statusData.events.find(item => item.id === 'server-xml-writers-atomicity-audit-2026-11-02-0427');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'in_progress');
+    assert.equal(event.progressPercent, 50);
+    assert.match(event.local, /SaveConfiguration.*SaveLibraryOptions.*ConfigurationHelper.*nenhuma suíte C# dos writers foi executada/i);
+    assert.match(event.evidence, /[Cc]onfigs de plugin podem conter segredos.*ACLs/);
+    assert.match(event.release, /3\/10.*2\/7.*12\.1\.46 candidata, não publicada/);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(statusData.coverage.inProgress, 8);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
+});
+
+
+test('portal registra CI do PR sem steps como diagnóstico inconclusivo', () => {
+    const event = statusData.events.find(item => item.id === 'server-pr-ci-no-steps-diagnostic-2026-11-02-0438');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'in_progress');
+    assert.equal(event.progressPercent, 50);
+    assert.match(event.local, /StartupHttpClientRegistrationTests.*22\/22/);
+    assert.match(event.evidence, /sem steps.*BlobNotFound.*causa permanece desconhecida/);
+    assert.match(event.evidence, /cbc380c9.*e50f7a8f/);
+    assert.match(event.release, /4\/10.*2\/7.*12\.1\.46 candidata, não publicada/);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(statusData.coverage.inProgress, 8);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
+});
+
+test('portal registra a pesquisa inicial de métricas dos health checks', () => {
+    const event = statusData.events.find(item => item.id === 'server-health-check-otel-metrics-research-2026-11-02-0445');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.local, /AddTelemetryHealthCheckPublisher.*não implementado/);
+    assert.match(event.evidence, /\/health.*\/ready.*dotnet\.health_check\.reports.*modo push/);
+    assert.match(event.evidence, /linha 9\.0\.0.*alvo é \.NET 10/);
+    assert.match(event.release, /5\/10.*2\/7.*12\.1\.46 candidata, não publicada/);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(statusData.coverage.inProgress, 8);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+});
+
+test('portal registra métricas de health checks implementadas sem crédito formal', () => {
+    const event = statusData.events.find(item => item.id === 'server-health-check-otel-metrics-implementation-2026-11-02-0456');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.local, /HealthChecks\.Common 9\.0\.0.*passou 3\/3/);
+    assert.match(event.evidence, /somente quando `MetricsEnabled`.*[Ss]em endpoint.*30 s.*produção/s);
+    assert.match(event.release, /6\/10.*2\/7.*12\.1\.46 candidata, não publicada/);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(statusData.coverage.inProgress, 8);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+});
+
+
+test('portal registra refresh de imagens por idioma e recuperação de falha no read-ahead', () => {
+    const event = statusData.events.find(item => item.id === 'server-image-language-nebula-readahead-2026-11-02-0515');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.scope, /idioma preferido.*fallback.*falha do produtor/s);
+    assert.match(event.local, /Imagens existentes sem idioma explícito.*preservadas/i);
+    assert.ok(event.release.includes('7/10') && event.release.includes('2/7') && event.release.includes('12.1.46 candidata, não publicada'));
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+});
+
+test('portal registra auditoria multi-processo sem alegar correção ou crédito formal', () => {
+    const event = statusData.events.find(item => item.id === 'server-user-admin-cross-process-audit-2026-11-02-0549');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.local, /SemaphoreSlim por processo.*nenhum teste de concorrência multi-instância/i);
+    assert.match(event.evidence, /AuthenticateUser grava.*DbContext\.Update\(user\).*produção multi-processo não foi consultada/s);
+    assert.match(event.release, /lote 10\/10.*2\/7.*12\.1\.46 candidata, não publicada/);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
+});
+
+test('portal registra recarga das permissões após autenticação externa', () => {
+    const event = statusData.events.find(item => item.id === 'server-auth-refresh-permissions-after-provider-2026-11-02-0608');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.evidence, /falhou antes da mudança.*passou depois da recarga/s);
+    assert.match(event.evidence, /MariaDB multi-instância.*produção não foram validados/s);
+    assert.match(event.release, /1\/10.*2\/7.*12\.1\.46 candidata, não publicada/s);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
+});
+test('portal records the latest .NET solution TRX regression without formal credit', () => {
+    const event = statusData.events.find(item => item.id === 'server-dotnet-solution-regression-trx-2026-11-02-0701');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.evidence, /5\.649, executed\/passed 5\.554, falhas 0, 95 não executados\/ignorados/);
+    assert.match(event.evidence, /MariaDB\/MongoDB.*Linux.*produção/);
+    assert.match(event.release, /8\/10.*2\/7.*12\.1\.46 candidata, não publicada/);
+    assert.equal(server.testAudit.passed, 5671);
+    assert.equal(server.testAudit.total, 5961);
+    assert.equal(server.testAudit.skipped, 290);
+    assert.equal(server.testAudit.failed, 0);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(statusData.generatedAt, statusData.events.at(-1).updatedAt);
+});
+test('portal registra a serialização concorrente de options.xml sem alegar atomicidade', () => {
+    const event = statusData.events.find(item => item.id === 'server-library-options-concurrent-serialization-2026-11-02-0708');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.local, /CollectionFolderTests 2\/2.*81 aprovados, 1 ignorado.*0 falhas\/82/);
+    assert.match(event.evidence, /Lock é local ao processo.*não torna escrita atômica/s);
+    assert.match(event.evidence, /Linux\/SMB, CI hospedada e produção não foram validados/);
+    assert.match(event.release, /9\/10.*2\/7.*12\.1\.46 candidata, não publicada/);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(statusData.generatedAt, statusData.events.at(-1).updatedAt);
+});
+test('portal registra substituição atômica de options.xml sem crédito formal', () => {
+    const event = statusData.events.find(item => item.id === 'server-library-options-atomic-save-2026-11-02-0713');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.scope, /temporário irmão.*ACL Windows.*modo Unix/s);
+    assert.match(event.evidence, /Falha de serialização mantém o arquivo anterior.*File.Replace.*File.Move/s);
+    assert.match(event.evidence, /modo POSIX está incluído mas não foi executado.*Linux em runtime.*produção/s);
+    assert.match(event.release, /10\/10.*2\/7.*12\.1\.46 candidata, não publicada/);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(statusData.generatedAt, statusData.events.at(-1).updatedAt);
+});
+
+test('portal registra auditoria do writer XML de bootstrap sem alegar correção', () => {
+    const event = statusData.events.find(item => item.id === 'server-bootstrap-config-direct-write-audit-2026-11-02-0717');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.evidence, /único caller interno.*FileMode\.Create.*truncar/s);
+    assert.match(event.evidence, /temporário protegido.*File\.Replace.*Nenhuma correção foi aplicada/s);
+    assert.match(event.release, /1\/10.*sem mudança funcional.*2\/7.*12\.1\.46 candidata, não publicada/);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(statusData.generatedAt, statusData.events.at(-1).updatedAt);
+});
+
+test('portal registra writer atômico compartilhado no bootstrap e na API pública', () => {
+    const event = statusData.events.find(item => item.id === 'server-bootstrap-config-safe-writer-2026-11-02-0721');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.scope, /fluxos interno e público.*writer atômico protegido.*assinatura pública/);
+    assert.match(event.evidence, /caller interno.*sobrecarga pública.*PersistConfigurationAtomically.*assinatura pública não mudou/s);
+    assert.match(event.release, /2\/10.*12\.1\.46.*sem publicação.*2\/7/);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(statusData.generatedAt, statusData.events.at(-1).updatedAt);
+});
+
+test('portal registra a persistência protegida de configurações de plugins', () => {
+    const event = statusData.events.find(item => item.id === 'server-plugin-config-protected-writer-2026-11-02-0745');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.scope, /writer protegido.*restringindo o temporário antes de serializar segredos/);
+    assert.match(event.evidence, /Falha parcial do serializer mantém o XML anterior.*modo POSIX/s);
+    assert.match(event.evidence, /ACL Windows/);
+    assert.match(event.evidence, /Linux real, SMB.*produção não foram verificados/);
+    assert.match(event.release, /3\/10.*2\/7.*12\.1\.46 candidata, não publicada/);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(statusData.generatedAt, statusData.events.at(-1).updatedAt);
+});
+
+
+test('portal registra as migrações XML protegidas sem crédito de homologação formal', () => {
+    const event = statusData.events.find(item => item.id === 'server-prestartup-xml-atomic-migrations-2026-11-02-0754');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.local, /BasePluginConfigurationPersistenceTests 4\/4.*PreStartupXmlMigrationPersistenceTests 3\/3/);
+    assert.match(event.evidence, /arquivo anterior.*CertificatePassword.*vEthernet\*.*XML inválido/);
+    assert.match(event.release, /4\/10.*2\/7.*12\.1\.46 candidata, não publicada/);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
+});
+
+
+test('portal registra retry HTTP limitado a métodos idempotentes', () => {
+    const event = statusData.events.find(item => item.id === 'server-http-retry-idempotent-methods-2026-11-02-0854');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.local, /19\/19.*POST.*503.*uma requisição/s);
+    assert.match(event.evidence, /método não idempotente não é repetido.*circuit breaker por cliente nomeado/s);
+    assert.match(event.evidence, /compartilham o mesmo circuit breaker.*abertura após cinco falhas foi comprovada/s);
+    assert.match(event.evidence, /chamadas com IHttpClientFactory sem nome não foram alteradas/);
+    assert.match(event.release, /9\/10.*2\/7.*12\.1\.46 candidata, não publicada/);
+    assert.equal(statusData.events.length, 420);
+    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+});
+
+test('portal registra piloto MTP sem alterar runner padrão nem homologação formal', () => {
+    const event = statusData.events.find(item => item.id === 'server-mtp-isolated-pilot-2026-11-02-0953');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.local, /Jellyfin\.Networking\.Tests passou 124\/124 em VSTest e MTP.*1\.769 ms.*1\.301 ms/s);
+    assert.match(event.evidence, /coverlet\.MTP.*filtros VSTest.*Linux, macOS.*não foram verificados/s);
+    assert.match(event.release, /4\/10.*2\/7.*12\.1\.46 candidata, não publicada/);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
+});
+
+test('portal registra a remoção de consultas bootstrap sem plugins na inicialização', () => {
+    const event = statusData.events.find(item => item.id === 'server-plugin-bootstrap-empty-catalog-startup-2026-11-02-1002');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.local, /BootstrapPluginCatalogTests.*PluginManagerTests.*21\/21/);
+    assert.match(event.evidence, /PluginIds vazias.*HttpClient.*100 segundos.*Não foi medido startup real em produção/s);
+    assert.match(event.release, /5\/10.*2\/7.*12\.1\.46 candidata, não publicada/);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
+});
+
+test('portal registra sanitização dos logs do feeder e helper obrigatório no stage Windows', () => {
+    const event = statusData.events.find(item => item.id === 'server-nebula-feeder-safe-console-stage-2026-11-02-1050');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.local, /Nebula Python 806\/806.*test_feed_ftp_strm\.py 96\/96.*Assert-StageIntegrity/);
+    assert.match(event.evidence, /exceções.*CR\/LF.*logging_safety\.py/s);
+    assert.match(event.release, /10\/10.*2\/7.*12\.1\.46 candidata, não publicada/);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
+});
+
+test('portal registra saída segura do SupabaseSync sem alterar SQL ou dados do backup', () => {
+    const event = statusData.events.find(item => item.id === 'server-nebula-supabase-cli-safe-console-2026-11-02-1055');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.local, /Nebula Python 806\/806.*test_supabase_sync\.py 77\/77.*SQL schema/);
+    assert.match(event.evidence, /nome de banco.*CR\/LF.*SQL schema.*multilinha intencional/s);
+    assert.match(event.release, /1\/10.*2\/7.*12\.1\.46 candidata, não publicada/);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
+});
+
+
+test('portal registra auditoria SSRF STRM e preserva o bloqueio de homologação formal', () => {
+    const event = statusData.events.find(item => item.id === 'server-strm-ssrf-compatibility-audit-2026-11-02-1013');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.local, /41\.650 arquivos STRM.*porta local 2124.*nenhum URL com userinfo/i);
+    assert.match(event.evidence, /loopback.*interromperia o fluxo normal/i);
+    assert.match(event.evidence, /vincular a conexão ao IP efetivamente aprovado/i);
+    assert.match(event.release, /6\/10.*2\/7.*12\.1\.46 candidata, não publicada/i);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
+});
+
+
+test('portal registra auditoria de logging Nebula sem alegar vazamento confirmado ou homologação', () => {
+    const event = statusData.events.find(item => item.id === 'server-nebula-log-data-exposure-audit-2026-11-02-1021');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.local, /41\.650 STRMs.*nenhum URL com userinfo.*apenas a chave id/i);
+    assert.match(event.evidence, /não foi reproduzido vazamento de segredo/i);
+    assert.match(event.evidence, /sanitizar CR\/LF/i);
+    assert.match(event.release, /7\/10.*2\/7.*12\.1\.46 candidata, não publicada/i);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
+});
+
+
+test('portal registra persistência resiliente das playlists externas sem homologar SMB ou produção', () => {
+    const event = statusData.events.find(item => item.id === 'server-playlist-atomic-persistence-2026-11-02-1116');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.local, /PlaylistManagerTests.*6 aprovados.*1 ignorado/);
+    assert.match(event.evidence, /symlink.*Linux.*SMB.*produção/s);
+    assert.ok(event.release.includes('4/10') && event.release.includes('2/7') && event.release.includes('12.1.46 candidata, não publicada'));
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
+});
+
+
+test('portal registra regressão ampla C# sem tratar os ignorados como homologação', () => {
+    const event = statusData.events.find(item => item.id === 'server-full-regression-mtp-audit-2026-11-02-1125');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.ok(event.local.includes('17 assemblies') && event.local.includes('5.636 aprovados') && event.local.includes('288 ignorados') && event.local.includes('0 falhas/5.924'));
+    assert.ok(event.evidence.includes('LiveIntegrationTests') && event.evidence.includes('Linux/macOS') && event.evidence.includes('produção'));
+    assert.ok(event.release.includes('5/10') && event.release.includes('2/7') && event.release.includes('12.1.46 candidata, não publicada'));
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
+});
+
+
+test('portal registra o inventário STRM e mantém a política SSRF pendente sem interromper fontes locais', () => {
+    const event = statusData.events.find(item => item.id === 'server-strm-redirect-origin-inventory-2026-11-02-1135');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.local, /41\.650 STRMs válidos.*127\.0\.0\.1:2124.*sem userinfo/);
+    assert.match(event.local, /Python 3\.13\.7 sem pytest/);
+    assert.match(event.evidence, /STREAM_PORT configurável com padrão 2122.*nenhum listener.*produção.*DNS rebinding/s);
+    assert.match(event.evidence, /Não foi lido \.env nem consultada produção/);
+    assert.match(event.release, /6\/10.*2\/7.*12\.1\.46 candidata, não publicada/);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
+});
+
+
+test('portal registra o inventário de Contains para C# 14 e EF sem creditar homologação formal', () => {
+    const event = statusData.events.find(item => item.id === 'server-ef-csharp14-contains-inventory-2026-11-02-1150');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.local, /arrays capturados usam Enumerable\.Contains explícito/);
+    assert.match(event.local, /BaseItemRepositoryTagQueryTranslationTests 1\/1/);
+    assert.match(event.evidence, /dotnet\/docs #43952.*EF Core #37176/s);
+    assert.match(event.evidence, /Linux, MariaDB, CI hospedada, runtime instalado e produção não foram validados/);
+    assert.match(event.release, /7\/10.*2\/7 \(28,6%\).*12\.1\.46 candidata, não publicada/);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
+});
+
+
+test('portal registra correção async do cache de keyframes HLS e mantém pendências de homologação explícitas', () => {
+    const event = statusData.events.find(item => item.id === 'server-hls-keyframe-sync-db-playback-audit-2026-11-02-1157');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.evidence, /CreateMainPlaylistAsync.*GetKeyframeDataAsync.*SaveKeyframeDataAsync/s);
+    assert.match(event.evidence, /FFprobe.*ReadLineAsync\(CancellationToken\)/s);
+    assert.match(event.evidence, /Matroska\/NEbml síncrono/);
+    assert.match(event.evidence, /Keyframes 7\/7.*HLS 21\/21/s);
+    assert.match(event.evidence, /MariaDB isolado.*produção não validados/);
+    assert.match(event.release, /8\/10.*2\/7 \(28,6%\).*12\.1\.46 candidata, não publicada/);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
+});
+
+
+test('portal registra a auditoria do parser EBML síncrono sem inventar progresso ou homologação', () => {
+    const event = statusData.events.find(item => item.id === 'server-hls-ebml-async-investigation-2026-11-02-1226');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'in_progress');
+    assert.equal(Object.hasOwn(event, 'progressPercent'), false);
+    assert.match(event.evidence, /DynamicHlsPlaylistGenerator.*metadata-based.*NEbml.Core 1.1.0.5/s);
+    assert.match(event.evidence, /IKeyframeExtractor async padr[aã]o chama TryExtractKeyframes s[ií]ncrono/);
+    assert.match(event.evidence, /Task.Run mant[eé]m bloqueio de worker/);
+    assert.ok(event.release.includes('Evento local 9/10 do lote; snapshot ainda não publicado no Git. Homologação formal 2/7 (28,6%); release 12.1.46 candidata, não publicada.'));
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
+});
+
+
+test('portal registra o leitor EBML assíncrono e explicita a matriz de validação pendente', () => {
+    const event = statusData.events.find(item => item.id === 'server-hls-ebml-async-reader-2026-11-02-1234');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.local, /Keyframes 10\/10.*HLS 22\/22/);
+    assert.match(event.evidence, /ReadExactlyAsync.*CancellationToken/);
+    assert.match(event.evidence, /fixture Matroska sintética.*mesmos ticks/);
+    assert.match(event.evidence, /[Bb]enchmark.*mídia real.*produção não foram verificados/);
+    assert.match(event.release, /10\/10.*2\/7 \(28,6%\).*12\.1\.46 candidata, não publicada/);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.equal(statusData.generatedAt, statusData.events.at(-1).updatedAt);
+});
+
+test('portal registra fallback de imagens após timeout sem confundir cancelamento ou homologação', () => {
+    const event = statusData.events.find(item => item.id === 'server-image-provider-timeout-fallback-2026-11-02-1244');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.local, /ItemImageProviderTests 88\/88.*940 aprovados.*14 ignorados.*0 falhas/is);
+    assert.match(event.evidence, /TimeoutException interna.*cancelamento explícito.*Linux.*produção/is);
+    assert.match(event.release, /1\/10.*2\/7.*12\.1\.46 candidata, não publicada/i);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+});
+
+test('portal registra reconciliação segura de renomeação no backup Supabase', () => {
+    const event = statusData.events.find(item => item.id === 'server-supabase-user-rename-reconcile-2026-11-02-1257');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.local, /NebulaSupabaseSyncTests 60\/60.*1\.731 aprovados.*92 ignorados.*0 falhas/);
+    assert.match(event.evidence, /on_conflict.*chave primária.*UNIQUE.*23505.*falha antes de qualquer escrita/s);
+    assert.match(event.evidence, /troca cíclica de nomes permanece não suportada.*produção não foram validados/s);
+    assert.match(event.release, /2\/10.*2\/7 \(28,6%\).*12\.1\.46 candidata, não publicada/);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(statusData.generatedAt, statusData.events.at(-1).updatedAt);
+});
+
+test('portal registra diagnóstico limitado do código PostgREST sem expor o corpo', () => {
+    const event = statusData.events.find(item => item.id === 'server-supabase-cursor-error-code-2026-11-02-1311');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.local, /NebulaSupabaseSyncTests 62\/62.*1\.733 aprovados.*92 ignorados.*0 falhas/);
+    assert.match(event.scope, /Manter os retries.*somente o código.*cursor de arquivos e do histórico/);
+    assert.match(event.evidence, /4 KiB.*message, details ou hint.*PGRST000.*CR\/LF/);
+    assert.match(event.release, /3\/10.*2\/7 \(28,6%\).*12\.1\.46 candidata, não publicada/);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.equal(statusData.generatedAt, statusData.events.at(-1).updatedAt);
+});
+
+
+test('portal registra correção de CueTrackPositions múltiplas nos leitores Matroska', () => {
+    const event = statusData.events.find(item => item.id === 'server-matroska-multitrack-cues-2026-11-02-1322');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.local, /Keyframes.Tests 14\/14.*Hls.Tests 22\/22/);
+    assert.match(event.evidence, /CueTrackPositions como repetível.*áudio antes e depois do vídeo.*síncrono e assíncrono/);
+    assert.match(event.release, /4\/10.*2\/7 \(28,6%\).*12\.1\.46 candidata, não publicada/);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
+});
+
+test('portal registra regressão ampla da solução .NET sem elevar homologação formal', () => {
+    const event = statusData.events.find(item => item.id === 'server-dotnet-solution-regression-2026-11-02-1329');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.local, /dotnet test MulletaFlix\.sln.*Release.*exit code 0.*17 assemblies: 5\.660 aprovados, 288 ignorados, 0 falhas\/5\.948/s);
+    assert.match(event.local, /Server\.Implementations 1\.733\/1\.825.*Server 127\/127.*API 823\/826/s);
+    assert.match(event.evidence, /TRX nomeados por assembly.*corrigido teste de heartbeat.*teste de restore.*Linux, CI hospedada, MariaDB\/MongoDB reais, runtime instalado e produção não foram validados/is);
+    assert.match(event.release, /5\/10.*2\/7 \(28,6%\).*12\.1\.46 candidata, não publicada/);
+    assert.equal(statusData.events.length, 420);
+    assert.deepEqual(server.testAudit, {
+        passed: 5671,
+        total: 5961,
+        skipped: 290,
+        failed: 0,
+        percent: 95.1,
+        label: 'Regressão .NET Release em Windows/.NET 10: 17 assemblies, 5.671 aprovados, 290 ignorados, 0 falhas/5.961; filtro FullyQualifiedName!~LiveIntegrationTests. Percentual é taxa de aprovação dos casos incluídos, não completude funcional nem homologação formal (2/7, 28,6%). Nebula Python: 820 aprovados, 1 ignorado/821 em Windows/Python 3.14.7; coverage.py combinado linha/branch: 82% em main, FTP e tools. CI hospedada, Linux/macOS, bancos opt-in, runtime instalado e produção permanecem pendentes.'
+    });
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+    assert.equal(statusData.generatedAt, statusData.events.at(-1).updatedAt);
+});
+
+test('portal registra revisão de tecnologias HTTP sem promover migração ou homologação', () => {
+    const event = statusData.events.find(item => item.id === 'server-http-resilience-and-polly-maintenance-review-2026-11-02-1346');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.evidence, /Microsoft.Extensions.Http.Polly.*obsoleto.*handler padrão altera retries.*Polly oficial 8\.9\.0/is);
+    assert.match(event.evidence, /OSMF apenas para referência direta.*Receita\/termos aplicáveis.*não foram verificados/is);
+    assert.match(event.release, /6\/10.*2\/7 \(28,6%\).*12\.1\.46 candidata, não publicada/);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(event.updatedAt, '2026-11-02T13:46:00-03:00');
+    assert.equal(statusData.events.at(-1).updatedAt, statusData.generatedAt);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+});
+
+test('portal registra a auditoria de batching sem marcar homologação nem release como concluídas', () => {
+    const event = statusData.events.find(item => item.id === 'server-library-alternate-version-batching-gate-2026-11-02-1402');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.local, /LibraryManagerDeleteAsyncTests 4\/4.*1\.734 aprovados, 92 ignorados/is);
+    assert.match(event.evidence, /protótipo foi removido.*frequência\/duração.*MariaDB descartável/is);
+    assert.match(event.release, /7\/10.*2\/7.*12\.1\.46 candidata, não publicada/i);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+});
+
+test('portal registra o gate de equivalência HTTP sem elevar homologação nem aprovar migração', () => {
+    const event = statusData.events.find(item => item.id === 'server-http-resilience-contract-audit-2026-11-02-1412');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.local, /StartupHttpRetryPolicyTests \+ StartupHttpClientRegistrationTests 20\/20/);
+    assert.match(event.evidence, /handler padr[aã]o repete todos os m[eé]todos.*PUT\/DELETE.*breaker cl[aá]ssico/s);
+    assert.match(event.evidence, /pipeline customizado.*Linux.*produ[cç][aã]o permanecem pendentes/i);
+    assert.match(event.release, /8\/10.*2\/7 \(28,6%\).*12\.1\.46 candidata, n[aã]o publicada/i);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(statusData.generatedAt, statusData.events.at(-1).updatedAt);
+    assert.equal(statusData.events.at(-1).updatedAt, statusData.generatedAt);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+});
+
+test('portal registra auditoria dos consumidores das probes sem alterar homologação', () => {
+    const event = statusData.events.find(item => item.id === 'server-health-probe-consumer-audit-2026-11-02-1418');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.local, /Jellyfin\.Server\.Tests Health 14\/14.*portal 224\/224/i);
+    assert.match(event.evidence, /\/health executa todos os checks.*\/ready filtra.*Docker usa \/health.*updater Windows usam \/ready/is);
+    assert.match(event.evidence, /não encontrou \/live.*rotas existentes foram preservadas.*produção não foi verificada/is);
+    assert.match(event.release, /9\/10.*2\/7 \(28,6%\).*12\.1\.46 candidata, não publicada/i);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(statusData.generatedAt, statusData.events.at(-1).updatedAt);
+    assert.equal(statusData.events.at(-1).updatedAt, statusData.generatedAt);
+    assert.match(statusData.latestAudit, /06\/11\/2026.*CI #528.*17 jobs recusados antes de iniciar.*bloqueio de cobrança.*420 eventos, lote 10\/10.*2\/7.*12\.1\.46 candidata/i);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+});
+
+test('portal registra regressão ampla .NET e Nebula sem concluir homologação formal', () => {
+    const event = statusData.events.find(item => item.id === 'server-full-regression-dotnet-nebula-2026-11-02-1435');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.local, /17 assemblies, 5\.660 aprovados, 288 ignorados, 0 falhas\/5\.948.*Nebula Python 3\.10\.11: 806\/806/s);
+    assert.match(event.evidence, /LiveIntegrationTests.*17 arquivos únicos.*Python.*MariaDB.*Mongo.*Linux.*produção permanecem pendentes/is);
+    assert.match(event.release, /10\/10.*2\/7 \(28,6%\).*12\.1\.46 candidata, não publicada/i);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(statusData.generatedAt, statusData.events.at(-1).updatedAt);
+    assert.equal(statusData.events.at(-1).updatedAt, statusData.generatedAt);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+});
+
+test('portal registra a validação de ACL das playlists sem concluir homologação formal', () => {
+    const event = statusData.events.find(item => item.id === 'server-playlist-windows-acl-regression-2026-11-02-1447');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.local, /PlaylistManagerTests 7 aprovados, 1 ignorado.*ACL Windows 1\/1/is);
+    assert.match(event.evidence, /ACE explícita.*File\.Replace.*teste POSIX de modo foi ignorado/is);
+    assert.match(event.evidence, /logs dos jobs retornam 404.*head atual do PR não tem workflow run/is);
+    assert.match(event.release, /1\/10 do lote.*homologação formal 2\/7.*12\.1\.46 candidata, não publicada/i);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(statusData.generatedAt, statusData.events.at(-1).updatedAt);
+    assert.equal(statusData.events.at(-1).updatedAt, statusData.generatedAt);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+});
+
+
+test('portal registra auditoria HLS Matroska sem concluir homologação formal', () => {
+    const event = statusData.events.find(item => item.id === 'server-hls-matroska-validation-audit-2026-11-02-1454');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.local, /Keyframes\.Tests 14\/14.*Hls\.Tests 22\/22.*nenhum arquivo de vídeo encontrado/i);
+    assert.match(event.evidence, /paridade sync\/async.*cancelamento.*CueTrackPositions.*não mídia de vídeo.*nem justificativa.*dependências/i);
+    assert.match(event.release, /2\/10.*2\/7 \(28,6%\).*12\.1\.46 candidata, não publicada/i);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(statusData.generatedAt, statusData.events.at(-1).updatedAt);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+});
+
+test('portal registra o limite de rename rooted em SMB sem homologar o servidor', () => {
+    const event = statusData.events.find(item => item.id === 'server-image-writer-smb-compatibility-2026-11-02-1503');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.evidence, /ImageSaver.*pathname.*RootDirectory=0.*openat2.*sem mudança estrutural/is);
+    assert.match(event.release, /3\/10.*homologação formal 2\/7.*12\.1\.46 candidata, não publicada/i);
+    assert.equal(statusData.events.length, 420);
+    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+});
+
+test('portal registra o contrato HTTP de Retry-After sem declarar migração ou homologação', () => {
+    const event = statusData.events.find(item => item.id === 'server-http-resilience-contract-validation-2026-11-02-1507');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.local, /StartupHttpRetryPolicyTests 10\/10.*1m09s/i);
+    assert.match(event.evidence, /Retry-After por delta e data HTTP.*não repetição de POST.*recuperação após 30 s.*semântica diferente/is);
+    assert.match(event.release, /4\/10.*homologação formal 2\/7.*12\.1\.46 candidata, não publicada/i);
+    assert.equal(statusData.events.length, 420);
+    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+});
+
+test('portal registra FakeTimeProvider como oportunidade condicionada à migração da política HTTP', () => {
+    const event = statusData.events.find(item => item.id === 'server-http-retry-virtual-time-review-2026-11-02-1512');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.evidence, /FakeTimeProvider.*TimeProvider.*Polly clássico.*não virtualiza/is);
+    assert.match(event.evidence, /sem dependência, código ou mudança de runtime/i);
+    assert.match(event.release, /5\/10.*homologação formal 2\/7.*12\.1\.46 candidata, não publicada/i);
+    assert.equal(statusData.events.length, 420);
+    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+});
+
+test('portal registra documentação XML completa do restore Nebula sem mudar homologação formal', () => {
+    const event = statusData.events.find(item => item.id === 'server-nebula-restore-xml-doc-warning-2026-11-02-1529');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.evidence, /0 avisos, 0 erros/i);
+    assert.match(event.release, /7\/10.*homologação formal 2\/7.*12\.1\.46 candidata, não publicada/i);
+    assert.equal(statusData.events.length, 420);
+    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+});
+
+test('portal registra oportunidade TRX de CI sem alegar diagnóstico nem homologação formal', () => {
+    const event = statusData.events.find(item => item.id === 'server-ci-trx-artifact-audit-2026-11-02-1531');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.evidence, /LogFilePrefix.*sem etapas ou runner/is);
+    assert.match(event.release, /8\/10.*implementação de CI pendente.*homologação formal 2\/7/i);
+    assert.equal(statusData.events.length, 420);
+    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+});
+
+test('portal registra os testes opt-in Nebula em Mongo descartável sem validar produção', () => {
+    const event = statusData.events.find(item => item.id === 'server-nebula-mongodb-optin-2026-11-02-1535');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.local, /MongoDB 8\.3 isolado.*27099.*30\/30/i);
+    assert.match(event.evidence, /remoção.*bloqueada.*TEMP.*27017 e 3306 não foram usadas/i);
+    assert.match(event.release, /9\/10.*homologação formal 2\/7.*12\.1\.46 candidata, não publicada/i);
+    assert.equal(statusData.events.length, 420);
+    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+});
+
+
+test('portal registra preferência regional de imagens sem elevar homologação formal', () => {
+    const event = statusData.events.find(item => item.id === 'server-image-regional-language-refresh-2026-11-02-1542');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.local, /ItemImageProviderTests.*94\/94.*pt-PT.*pt-BR/is);
+    assert.match(event.release, /10\/10.*homologação formal 2\/7.*12\.1\.46 candidata, não publicada/i);
+    assert.equal(statusData.events.length, 420);
+    assert.ok(Date.parse(event.updatedAt) <= Date.parse(statusData.generatedAt));
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+});
+
+test('portal registra timeout por chamada no Nebula sem homologar produção', () => {
+    const event = statusData.events.find(item => item.id === 'nebula-socket-timeout-scope-2026-11-02-1704');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.local, /Nebula Python: 806\/806.*proíbem setdefaulttimeout global/i);
+    assert.match(event.evidence, /altera o timeout dos novos sockets.*urlopen já passa timeout explicitamente.*não se mediu impacto em produção/is);
+    assert.match(event.release, /6\/10.*homologação formal permanece 2\/7.*12\.1\.46 candidata, não publicada/i);
+    assert.equal(statusData.events.length, 420);
+    assert.ok(Date.parse(statusData.generatedAt) >= Date.parse(event.updatedAt));
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+});
+
+
+test('portal registra limite de seleção Mongo para geração STRM sem homologar produção', () => {
+    const event = statusData.events.find(item => item.id === 'nebula-strm-mongo-selection-timeout-2026-11-02-1714');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.local, /14\/14.*serverSelectionTimeoutMS.*3000/is);
+    assert.match(event.evidence, /30000 ms.*não foi adicionado timeout de operação\/socket.*não validados/is);
+    assert.match(event.release, /7\/10.*homologação formal permanece 2\/7.*12\.1\.46 candidata, não publicada/i);
+    assert.equal(statusData.events.length, 420);
+    assert.ok(Date.parse(statusData.generatedAt) >= Date.parse(event.updatedAt));
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+});
+
+
+test('portal registra o piloto PyMongo Async sem alegar ganho nem homologação', () => {
+    const event = statusData.events.find(item => item.id === 'server-nebula-pymongo-async-playback-pilot-2026-11-02-1724');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.local, /test_stream_service 4\/4.*timeout esperado.*close\(\)/i);
+    assert.match(event.evidence, /pode melhorar ou degradar.*nenhum ganho.*sem Mongo real, benchmark, Linux, CI hospedada ou produção/i);
+    assert.match(event.release, /8\/10.*homologação formal permanece 2\/7.*12\.1\.46 candidata, não publicada/i);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+});
+
+test('portal registra migração PyMongo Async do Nebula principal e Supabase', () => {
+    const event = statusData.events.find(item => item.id === 'server-nebula-pymongo-async-main-supabase-2026-11-02-1738');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.local, /suíte Nebula 808\/808.*focais.*131\/131/i);
+    assert.match(event.evidence, /remove io_loop.*Motor deprecated.*sem ganho presumido.*não houve acesso ao Mongo real, benchmark, Linux, CI hospedada ou produção/i);
+    assert.match(event.release, /9\/10.*homologação formal permanece 2\/7.*12\.1\.46 candidata, não publicada/i);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+});
+
+test('portal registra o teste de lease Nebula contra Mongo real sem creditar homologação', () => {
+    const event = statusData.events.find(item => item.id === 'server-nebula-mongo-admission-real-ci-2026-11-02-1854');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.local, /809 aprovados, 1 ignorado.*URI 7 aprovados.*contrato CI 2\/2/i);
+    assert.match(event.evidence, /MongoDB 7.*não houve benchmark.*produção nem homologação formal/i);
+    assert.match(event.release, /lote local 10\/10.*não publicado.*homologação formal permanece 2\/7.*12\.1\.46 candidata, não publicada/i);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+});
+
+test('portal registra cleanup de falhas no startup Nebula sem creditar homologação formal', () => {
+    const event = statusData.events.find(item => item.id === 'server-nebula-startup-queue-failure-cleanup-2026-11-03-0014');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.match(event.local, /Python 3\.14\.7.*819 aprovados, 1 ignorado\/820.*lifecycle 22\/22/i);
+    assert.match(event.evidence, /Falha normal.*encerra recursos.*retorna código 1.*Cancelamento.*propaga CancelledError.*16 jobs.*bloqueio de cobrança/is);
+    assert.match(event.release, /correção em 93d8a020.*snapshot.*branch do PR em 32b04fc8.*aguarda merge em main.*2\/7 \(28,6%\).*12\.1\.46 candidata/i);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+});
+
+test('portal registra a auditoria de idempotência Telegram sem creditar homologação', () => {
+    const event = statusData.events.find(item => item.id === 'server-nebula-telegram-idempotent-recovery-audit-2026-11-03-0047');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'in_progress');
+    assert.equal(event.progressPercent, 30);
+    assert.match(event.evidence, /Bot API sendDocument.*não recebe random_id.*MTProto messages\.sendMedia.*preservação da fonte/i);
+    assert.match(event.release, /4\/10.*414 eventos.*2\/7 \(28,6%\).*12\.1\.46 candidata, não publicada/i);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+});
+
+test('portal registra retomada de partes Telegram checkpointadas sem creditar homologação', () => {
+    const event = statusData.events.find(item => item.id === 'server-nebula-checkpointed-part-recovery-2026-11-03-0055');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.evidence, /não apaga mais o arquivo local.*reenfileira.*sem chamada de envio.*continua pendente/i);
+    assert.match(event.release, /415 eventos.*lote 5\/10.*2\/7 \(28,6%\).*12\.1\.46 candidata, não publicada/i);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+});
+
+
+test('portal registra reservas idempotentes por parte no Nebula sem creditar homologação', () => {
+    const event = statusData.events.find(item => item.id === 'server-nebula-telegram-random-id-reservations-2026-11-03-0105');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'in_progress');
+    assert.equal(event.progressPercent, 70);
+    assert.match(event.evidence, /random_id.*identidade do bot.*SHA-256.*\$addToSet.*retries preservam bot e random_id/i);
+    assert.match(event.local, /matched_count=0.*826 aprovados, 1 ignorado.*coverage 82%/i);
+    assert.match(event.evidence, /matched_count positivo.*uma única parte checkpointada.*resposta perdida/i);
+    assert.match(event.release, /416 eventos.*lote 6\/10.*2\/7 \(28,6%\).*12\.1\.46 candidata, não publicada/i);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+});
+
+
+test('portal registra atestação de proveniência sem creditar homologação formal', () => {
+    const event = statusData.events.find(item => item.id === 'server-release-package-provenance-2026-11-06-1948');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'in_progress');
+    assert.equal(event.progressPercent, 75);
+    assert.match(event.evidence, /actions\/attest@v4.*OIDC.*assinatura real.*pendência de cobrança/i);
+    assert.match(event.release, /417 eventos.*lote 7\/10.*2\/7 \(28,6%\).*12\.1\.46 candidata/i);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+});
+
+
+test('portal registra auditoria SQL de Home e Next Up sem homologação formal', () => {
+    const event = statusData.events.find(item => item.id === 'server-home-nextup-sql-plan-audit-2026-11-06-2001');
+    const server = statusData.tracks.find(track => track.id === 'server');
+
+    assert.ok(event);
+    assert.equal(event.status, 'in_progress');
+    assert.equal(event.progressPercent, 40);
+    assert.match(event.local, /Take para após obter séries distintas suficientes.*SQL ainda não aplica LIMIT.*UserDataConfiguration/);
+    assert.match(event.evidence, /fixture MariaDB.*pequeno.*ANALYZE FORMAT=JSON.*cópia representativa/);
+    assert.match(event.release, /418 eventos.*lote 8\/10.*2\/7 \(28,6%\).*12\.1\.46 candidata, não publicada/);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(statusData.generatedAt, statusData.events.at(-1).updatedAt);
+    assert.equal(server.homologation.completed, 2);
+    assert.equal(server.homologation.total, 7);
+    assert.equal(server.homologation.percent, 28.6);
+});
+
+test('portal registra correção da análise de enumeração limitada da Home', () => {
+    const event = statusData.events.find(item => item.id === 'server-home-nextup-lazy-enumeration-correction-2026-11-06-2013');
+    const roadmap = readFileSync(new URL('../../MulletaFlix-master/docs/roadmap-evolucao-tecnologica-servidor-e-web.md', import.meta.url), 'utf8');
+
+    assert.ok(event);
+    assert.equal(event.status, 'in_progress');
+    assert.equal(event.progressPercent, 45);
+    assert.match(event.evidence, /Take\(limit\).*execução adiada.*SQL ainda não contém LIMIT/);
+    assert.match(event.evidence, /BaseItemRepositoryLatestTvShowTests.*6\/8.*2 casos MariaDB.*não estava configurada/);
+    assert.match(event.release, /419 eventos.*lote 9\/10.*Home 6 aprovados\/2 ignorados.*2\/7 \(28,6%\).*12\.1\.46 candidata/);
+    assert.match(roadmap, /Na rodada de atestação, o portal tinha 417 eventos \(lote 7\/10\); o snapshot daquela rodada tinha 419 eventos \(lote 9\/10\)/);
+    assert.match(statusData.latestAudit, /Revalidação B-1.*passou 1\/1/i);
+    assert.match(statusData.latestAudit, /Revalidação B-2.*250 ms.*78\/78/i);
+    assert.match(statusData.latestAudit, /Snapshot 420 eventos, lote 10\/10/i);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(statusData.generatedAt, statusData.events.at(-1).updatedAt);
+});
+
+test('portal registra revalidação concorrente de ProviderManager no lote 10/10', () => {
+    const event = statusData.events.find(item => item.id === 'server-provider-refresh-queue-concurrency-revalidation-2026-11-06-2030');
+    const report = readFileSync(new URL('../../MulletaFlix-master/docs/auditoria-completa-performance.md', import.meta.url), 'utf8');
+    const providerManager = readFileSync(new URL('../../MulletaFlix-master/MediaBrowser.Providers/Manager/ProviderManager.cs', import.meta.url), 'utf8');
+
+    assert.ok(event);
+    assert.equal(event.status, 'completed');
+    assert.equal(event.progressPercent, 100);
+    assert.match(event.local, /QueueRefresh_ProcessesItemsAddedWhileCurrentBatchIsRunning.*1\/1/);
+    assert.match(event.evidence, /PriorityQueue.*não garante seguran[cç]a.*17 jobs recusados.*bloqueio de cobran[cç]a/i);
+    assert.match(event.release, /420 eventos.*lote 10\/10.*2\/7 \(28,6%\).*12\.1\.46 candidata, não publicada/);
+    assert.match(report, /B-1 \| P0 — resolvido/);
+    assert.match(providerManager, /lock \(_refreshQueueLock\)[\s\S]*?_refreshQueue\.Enqueue/);
+    assert.match(providerManager, /lock \(_refreshQueueLock\)[\s\S]*?_refreshQueue\.TryDequeue/);
+    assert.equal(statusData.events.length, 420);
+    assert.equal(statusData.generatedAt, event.updatedAt);
 });

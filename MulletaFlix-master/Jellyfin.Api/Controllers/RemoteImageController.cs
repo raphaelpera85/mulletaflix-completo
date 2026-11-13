@@ -145,6 +145,7 @@ public class RemoteImageController : BaseMulletaFlixApiController
     /// <param name="itemId">Item Id.</param>
     /// <param name="type">The image type.</param>
     /// <param name="imageUrl">The image url.</param>
+    /// <param name="providerName">Optional. The image provider.</param>
     /// <response code="204">Remote image downloaded.</response>
     /// <response code="404">Remote image not found.</response>
     /// <returns>Download status.</returns>
@@ -156,7 +157,8 @@ public class RemoteImageController : BaseMulletaFlixApiController
     public async Task<ActionResult> DownloadRemoteImage(
         [FromRoute, Required] Guid itemId,
         [FromQuery, Required] ImageType type,
-        [FromQuery] string? imageUrl)
+        [FromQuery] string? imageUrl,
+        [FromQuery] string? providerName = null)
     {
         if (string.IsNullOrWhiteSpace(imageUrl))
         {
@@ -169,39 +171,31 @@ public class RemoteImageController : BaseMulletaFlixApiController
             return NotFound();
         }
 
-        RemoteImageInfo? selectedRemoteImage = null;
-        if (!string.IsNullOrWhiteSpace(imageUrl))
+        RemoteImageInfo? remoteImage = null;
+        if (!string.IsNullOrWhiteSpace(providerName))
         {
-            selectedRemoteImage = (await _providerManager.GetAvailableRemoteImages(
-                    item,
-                    new RemoteImageQuery(string.Empty)
-                    {
-                        ImageType = type,
-                        IncludeAllLanguages = true,
-                        IncludeDisabledProviders = true
-                    },
-                    HttpContext.RequestAborted)
-                .ConfigureAwait(false))
-                .FirstOrDefault(image => string.Equals(image.Url, imageUrl, StringComparison.Ordinal));
+            var images = await _providerManager.GetAvailableRemoteImages(
+                item,
+                new RemoteImageQuery(providerName)
+                {
+                    IncludeAllLanguages = true,
+                    IncludeDisabledProviders = true,
+                    ImageType = type
+                },
+                CancellationToken.None).ConfigureAwait(false);
+            remoteImage = images.FirstOrDefault(image => string.Equals(image.Url, imageUrl, StringComparison.Ordinal));
         }
 
-        await _providerManager.SaveImage(item, imageUrl, type, null, HttpContext.RequestAborted)
+        await _providerManager.SaveImage(item, imageUrl, type, null, CancellationToken.None)
             .ConfigureAwait(false);
 
-        if (selectedRemoteImage is not null)
+        if (remoteImage is not null && item.GetImageInfo(type, 0) is { } imageInfo)
         {
-            var savedImageIndex = item.AllowsMultipleImages(type)
-                ? item.GetImages(type).Count() - 1
-                : 0;
-            var savedImage = item.GetImageInfo(type, savedImageIndex);
-            if (savedImage is not null)
-            {
-                savedImage.ProviderName = selectedRemoteImage.ProviderName;
-                savedImage.Language = selectedRemoteImage.Language;
-            }
+            imageInfo.ProviderName = remoteImage.ProviderName;
+            imageInfo.Language = remoteImage.Language;
         }
 
-        await item.UpdateToRepositoryAsync(ItemUpdateType.ImageUpdate, HttpContext.RequestAborted).ConfigureAwait(false);
+        await item.UpdateToRepositoryAsync(ItemUpdateType.ImageUpdate, CancellationToken.None).ConfigureAwait(false);
         return NoContent();
     }
 

@@ -202,8 +202,9 @@ namespace MulletaFlix.Server
 
             var startupMigrationApplied = false;
 
-            await RunServerLoopAsync(
-                () => StartServer(
+            do
+            {
+                await StartServer(
                     appPaths,
                     options,
                     startupConfig,
@@ -213,6 +214,10 @@ namespace MulletaFlix.Server
                         {
                             return;
                         }
+
+                        await ApplyStartupMigrationAsync(appPaths, startupConfig, options).ConfigureAwait(false);
+                        startupMigrationApplied = true;
+                    }).ConfigureAwait(false);
 
                         await ApplyStartupMigrationAsync(appPaths, startupConfig, options).ConfigureAwait(false);
                         startupMigrationApplied = true;
@@ -556,12 +561,6 @@ namespace MulletaFlix.Server
             _restoreFromBackup = null;
             _restartOnShutdown = true;
             return false;
-        }
-
-        internal static void CaptureRestartState(IServerApplicationHost appHost)
-        {
-            _restartOnShutdown = appHost.ShouldRestart;
-            _restoreFromBackup = appHost.RestoreBackupPath;
         }
 
         private static IConfigurationBuilder ConfigureAppConfiguration(

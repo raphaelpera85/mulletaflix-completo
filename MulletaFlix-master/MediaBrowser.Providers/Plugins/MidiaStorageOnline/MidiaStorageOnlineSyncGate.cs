@@ -6,49 +6,39 @@ using System.Threading.Tasks;
 
 namespace MediaBrowser.Providers.Plugins.MidiaStorageOnline;
 
-/// <summary>
-/// Serializes media syncs that share a manifest file.
-/// </summary>
 internal static class MidiaStorageOnlineSyncGate
 {
     private static readonly TimeSpan MaximumWait = TimeSpan.FromMinutes(15);
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> Gates = new(
         OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
 
-    /// <summary>
-    /// Acquires an exclusive lease for the manifest path.
-    /// </summary>
-    /// <param name="manifestPath">Path to the shared sync manifest.</param>
-    /// <param name="cancellationToken">Token used to cancel the wait.</param>
-    /// <returns>A lease that releases the gate when disposed.</returns>
-    public static async Task<IDisposable> AcquireAsync(string manifestPath, CancellationToken cancellationToken)
-        => await AcquireAsync(manifestPath, cancellationToken, MaximumWait).ConfigureAwait(false);
+    internal static Task RunAsync(string manifestPath, Func<Task> operation, CancellationToken cancellationToken)
+        => RunAsync(
+            manifestPath,
+            async () =>
+            {
+                await operation().ConfigureAwait(false);
+                return true;
+            },
+            cancellationToken);
 
-    internal static async Task<IDisposable> AcquireAsync(string manifestPath, CancellationToken cancellationToken, TimeSpan maximumWait)
+    internal static async Task<T> RunAsync<T>(string manifestPath, Func<Task<T>> operation, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(manifestPath);
-        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(maximumWait, TimeSpan.Zero);
-
         var key = Path.GetFullPath(manifestPath);
-        var semaphore = Gates.GetOrAdd(key, static _ => new SemaphoreSlim(1, 1));
-        if (!await semaphore.WaitAsync(maximumWait, cancellationToken).ConfigureAwait(false))
+        var gate = Gates.GetOrAdd(key, static _ => new SemaphoreSlim(1, 1));
+        if (!await gate.WaitAsync(MaximumWait, cancellationToken).ConfigureAwait(false))
         {
-            throw new TimeoutException($"A sincronização do manifesto '{key}' aguardou mais de {maximumWait.TotalMinutes:0} minutos pela execução atual.");
+            throw new TimeoutException($"A sincronização do manifesto '{key}' aguardou mais de {MaximumWait.TotalMinutes:0} minutos pela execução atual.");
         }
 
-        return new Lease(semaphore);
-    }
-
-    private sealed class Lease(SemaphoreSlim semaphore) : IDisposable
-    {
-        private int _disposed;
-
-        public void Dispose()
+        try
         {
-            if (Interlocked.Exchange(ref _disposed, 1) == 0)
-            {
-                semaphore.Release();
-            }
+            return await operation().ConfigureAwait(false);
+        }
+        finally
+        {
+            gate.Release();
         }
     }
 }

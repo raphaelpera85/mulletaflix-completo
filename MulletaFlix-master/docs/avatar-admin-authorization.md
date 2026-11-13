@@ -1,39 +1,10 @@
 # Autorização administrativa do GetAvatar
 
-## Origem confiável dos ZIPs de avatares — 2026-10-26
+## Username como componente do diretório de perfil — 2026-11-01
 
-`OnlinePackService.ImportPackAsync` agora aceita apenas URLs HTTPS do host
-`github.com`, porta padrão e caminho de assets de release em
-`cedev-1/jellyfin-avatars`. URLs para loopback, domínios parecidos, outro
-repositório, userinfo, query ou fragmento são recusadas antes da criação de
-arquivo temporário ou chamada HTTP. A verificação fica no serviço compartilhado
-pelos callers administrativo e de validação automática, pois os dados de pacote
-retornados ao navegador podem ser adulterados antes do POST de importação.
+`UserManager` rejeita os componentes exatos `.` e `..` em todos os sistemas; no Windows também rejeita username terminado em ponto ou espaço e nomes de dispositivos DOS reservados (`CON`, `NUL`, `COM1` etc.). O Object Manager remove espaços ASCII iniciais e ponto/espaço finais; nomes reservados podem resolver a dispositivos em vez de diretórios. Upload/exclusão nativos, `AvatarService`, validação de restore e exclusão rooted usam `FileSystemHelper.IsWindowsDeviceName`/`TryGetChildPath`. O helper exige nome simples, containment lexical e rejeita links/reparse points já existentes no diretório filho, além de sufixos, nomes de dispositivo e aliases com espaço ASCII inicial no Windows. Registros legados inseguros falham sem escrever; a remoção do avatar preserva o arquivo. A regra de espaço inicial segue [Microsoft — Whitespace characters in file and folder names](https://learn.microsoft.com/en-us/troubleshoot/windows-client/shell-experience/file-folder-name-whitespace-characters) e a lista de dispositivos segue [Microsoft — Naming Files, Paths, and Namespaces](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file).
 
-`OnlinePackServiceTests` passou 13/13 em Windows/.NET 10 Release. Além dos
-redirects simulados, um teste de composição confirma que o handler do cliente
-nomeado realmente está configurado com `AllowAutoRedirect=false`. O cliente
-nomeado de download desativa redirects automáticos; o serviço segue no máximo
-cinco redirecionamentos HTTPS para `github.com` ou subdomínios de
-`githubusercontent.com`, e rejeita destinos externos antes de fazer nova
-conexão. Testes cobrem CDN confiável, loopback e limite de redirects. Não houve
-requisição real ao GitHub, execução Linux/CI remota, runtime instalado ou
-produção. A autorização da rota continua exigida; a allowlist é defesa adicional
-no ponto de saída HTTP.
-
-## Importação segura de pacotes online — 2026-10-26
-
-`OnlinePackService` lê somente entradas de imagem diretamente do ZIP baixado. O importador não extrai caminhos do archive para o disco, usa nome fixo para o ZIP temporário, limita o ZIP a 256 MiB, cada imagem a 5 MiB, cada pacote a 10.000 entradas e a 256 MiB de dados de imagem expandidos. Testes Release cobrem imagens com nomes contendo traversal, excesso de entradas, limite de expansão e `Content-Length` excessivo; 4/4 passaram em Windows/.NET 10. A autenticidade do pacote remoto não é validada por hash/assinatura.
-
-Os quatro fluxos de instalação de plugins e atualização (`InstallationManager`, bootstrap de `PluginManager`, `ServerUpdateTask` e `UpdateInfoController`) agora usam `Jellyfin.Server.Implementations.Archives.BoundedZipArchiveExtractor`. Ele limita arquivo compactado a 1 GiB, conteúdo expandido a 4 GiB, entrada individual a 1 GiB e contagem a 50.000; rejeita traversal, caminhos inválidos, duplicatas e symlinks; extrai em staging no mesmo volume e promove após validação completa. Downloads de ZIP são limitados durante a leitura e o bootstrap de plugins não mantém o pacote inteiro em memória. No bootstrap, o MD5 de 32 dígitos hexadecimais agora é obrigatório e conferido antes da extração; ausência, formato inválido ou divergência falha fechado. `BootstrapPluginCatalogTests` passou 9/9 em Windows/.NET 10 Release; `BoundedZipArchiveExtractorTests` passou 14/14 em validação anterior. Formatter direcionado passou. Linux/CI remota deste checkout, pacotes reais, crash recovery, runtime instalado e produção não foram validados. MD5 detecta divergência em relação ao manifesto, mas não prova assinatura/autenticidade forte do manifesto ou pacote. Ver `TODO-AUDITORIA.md`.
-
-## Isolamento do diretório de perfil por nome de usuário — 2026-10-23
-
-Foi identificado que a validação de username aceitava `.` e `..`, embora esses valores sejam componentes especiais de caminho. Tanto o upload/exclusão nativos (`ImageController`) quanto GetAvatar formavam o diretório de perfil concatenando o username à raiz `users`; registros antigos ou dados persistidos inválidos poderiam, portanto, resolver fora da pasta individual.
-
-`UserManager` agora recusa os dois nomes na criação/renomeação, e `FileSystemHelper.GetUserConfigurationDirectoryPath` valida username como componente único, rejeita nomes/caminhos não seguros e confirma containment sem componentes reparse antes de devolver o diretório. Os fluxos nativos e GetAvatar usam esse helper, protegendo também usuários já persistidos com nome inseguro ao falhar fechado. Testes cobrem `.`/`..`, separadores, caminho absoluto e username válido.
-
-Testes Release em Windows/.NET 10: `FileSystemHelperPathSafetyTests` + `AvatarControllerUserAvatarAuthorizationTests` passaram 44/44, incluindo link estático e aliases de ponto final do Windows; `UserManagerTests` passou 16/16. `git diff --check` passou. A regressão ampla `FullSystemBackup` iniciada nesta sessão foi interrompida para reduzir competição de builds; não tem resultado e não foi contada. Limite: isto protege a resolução lexical e links estáticos, não elimina TOCTOU contra processo concorrente capaz de alterar a árvore; o risco de operações path-based em arquivos de perfil continua em aberto. Linux, runtime instalado, produção e CI remota não foram executados; nenhuma release foi criada.
+Validação Windows/.NET 10 Release em 2026-11-01: `FileSystemHelperPathSafetyTests` 19/19; `RootedFileSystemTests` 5 aprovados/1 ignorado por plataforma; UserManager e regras de restore 30/30. Regressões incluem ` NUL.txt`, links existentes, pontos/espaços finais, nomes de dispositivo Windows e comportamento por plataforma. Limite: a verificação de reparse point antecede operações por pathname e ainda permite troca concorrente; I/O relativo a handle continua necessário para fechar TOCTOU. Runtime instalado, Linux, produção e release não foram validados.
 
 ## Estado atual — implementação por handle — 2026-10-20
 
@@ -113,7 +84,7 @@ Regressões: API focal 40/40; `UserManagerAuthenticationLockTests` 9/9, incluind
 
 ### Persistência da imagem de perfil após rollback — 2026-10-19
 
-`UserProfileImagePersistenceTests.ReplacingDeletedProfileImage_PersistsNewImageThroughDetachedUserUpdate` executa o modelo real `UsersDbContext` com EF Core InMemory: salva `User` + `ImageInfo`, remove a imagem antiga, atribui uma nova imagem com identidade zero, chama `DbContext.Update(user)` e relê o vínculo em outro contexto. Release: 1/1. Também foi adicionado `ServerPersistenceMariaDbTests.UserProfileImage_CanBeDeletedAndRecreatedWithGeneratedIdentity` para executar o mesmo contrato na MariaDB isolada do projeto; o build passou, mas a execução ficou ignorada porque `MULLETAFLIX_TEST_MARIADB_CONNECTION_STRING` não estava configurada. Logo, a persistência EF com o provider InMemory foi observada; as restrições/identidade do provider MySQL/MariaDB continuam sem execução real. O pipeline HTTP `UserAvatar`, instalação e produção permanecem pendentes. Ver [[Sessões/2026-10-19-MulletaFlix-getavatar-imageinfo-persistence]].
+`UserProfileImagePersistenceTests.ReplacingDeletedProfileImage_PersistsNewImageThroughDetachedUserUpdate` executa o modelo real `UsersDbContext` com EF Core InMemory: salva `User` + `ImageInfo`, remove a imagem antiga, atribui uma nova imagem com identidade zero, chama `DbContext.Update(user)` e relê o vínculo em outro contexto. Release: 1/1. Também foi adicionado `ServerPersistenceMariaDbTests.UserProfileImage_CanBeDeletedAndRecreatedWithGeneratedIdentity` para executar o mesmo contrato na MariaDB isolada do projeto; o build passou, mas a execução ficou ignorada porque `MULLETAFLIX_TEST_MARIADB_CONNECTION_STRING` não estava configurada. Logo, a persistência EF com o provider InMemory foi observada; as restrições/identidade do provider MariaDB continuam sem execução real. O pipeline HTTP `UserAvatar`, instalação e produção permanecem pendentes. Ver [[Sessões/2026-10-19-MulletaFlix-getavatar-imageinfo-persistence]].
 
 Os endpoints `Upload`, `Delete/{avatarId}`, `RemoveUserAvatar`, `ValidateAvatars`, `CleanupOrphans` e `AvatarStatus` são operações administrativas. Cada ação declara explicitamente o papel `Administrator`; acesso local de rede, sozinho, não autoriza essas operações.
 
@@ -196,6 +167,10 @@ O processo MulletaFlix instalado ativo reporta versão 12.1.21 e usa `--datadir`
 Foi encontrada outra árvore sob ProgramData com ACE herdada de `BUILTIN\Users:Write`, mas ela não corresponde ao `--datadir` do processo ativo; o conteúdo não foi examinado e nada foi alterado. Não atribuir essa árvore à instância ativa nem removê-la sem confirmar proprietário/uso.
 
 Conclusão limitada: não se observou permissão de escrita para o grupo geral Users na árvore ativa; a presença de um Capability SID com FullControl e o limite de identidade compartilhada (processos sob a mesma conta interativa) impedem afirmar isolamento completo. A árvore ProgramData separada requer triagem de instalação/ACL. TOCTOU permanece aberto. Fontes: [Microsoft — Capability SIDs](https://learn.microsoft.com/en-us/troubleshoot/windows-server/windows-security/sids-not-resolve-into-friendly-names), [Microsoft — AppContainer tokens and ACLs](https://learn.microsoft.com/en-us/windows/win32/secauthz/implementing-an-appcontainer).
+
+### Auditoria da exclusão nativa de imagem de perfil — 2026-11-01
+
+`ImageController.PostUserImage` e `DeleteUserImage` ainda delegam exclusão por pathname após containment lexical. A tentativa de usar `BackupRestoreDirectory` foi retirada: o helper aplica política específica de ACL/ancestrais do restore, e a chamada retornou HTTP 500 no teste com diretório temporário. A exceção detalhada não foi capturada, e a ACL da raiz de perfil atualmente instalada não foi verificada; não afirmar que essa causa foi reproduzida em produção. `ImageControllerDeleteUserImageTests` e `ImageControllerUserImageAuthorizationTests` passaram 20/20 em Windows/.NET 10 Release após retirar a tentativa. A lacuna TOCTOU continua aberta. Próxima etapa é definir operação handle-relative compartilhada que use a raiz configurada como autoridade e provar comportamento em Windows/Linux sem herdar a política de restore.
 
 ## Containment do caminho do catálogo de avatares — 2026-10-19 23:47 (-03)
 

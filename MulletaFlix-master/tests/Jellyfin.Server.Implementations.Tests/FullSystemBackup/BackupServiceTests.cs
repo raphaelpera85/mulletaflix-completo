@@ -1,4 +1,5 @@
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
@@ -111,6 +112,18 @@ public sealed class BackupServiceTests : IDisposable
         }
 
         var mockDbProvider = new Mock<IDbContextFactory<MulletaFlixDbContext>>();
+        var storageSpaceProvider = new Mock<IStorageSpaceProvider>();
+        storageSpaceProvider
+            .Setup(provider => provider.GetFreeSpaceOf(It.IsAny<string>()))
+            .Returns((string path) => storageInfo ?? new FolderStorageInfo
+            {
+                Path = path,
+                ResolvedPath = path,
+                FreeSpace = 10_737_418_240,
+                UsedSpace = 1_073_741_824,
+                StorageType = "Fixed",
+                DeviceId = "test"
+            });
 
         return new BackupService(
             _loggerMock.Object,
@@ -125,7 +138,8 @@ public sealed class BackupServiceTests : IDisposable
             null,
             null,
             restoreBackupSidecarCreatedForTesting,
-            null);
+            null,
+            storageSpaceProvider.Object);
     }
 
     private static BackupRestoreRecoveryJournal CreateRecoveryJournal(string programDataPath)
@@ -289,6 +303,27 @@ public sealed class BackupServiceTests : IDisposable
 
         Assert.Contains("Episodes", names);
         Assert.DoesNotContain("HistoryRow", names);
+    }
+
+    [Fact]
+    public void GetExpectedDatabaseEntities_IncludesUsersAndSystemContextEntities()
+    {
+        using var context = CreateInMemoryDbContext();
+        var method = typeof(BackupService).GetMethod(
+            "GetExpectedDatabaseEntities",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+        var entities = Assert.IsAssignableFrom<Array>(method.Invoke(null, [context.Model, typeof(MulletaFlixDbContext), true]));
+        var exportedTypes = entities.Cast<object>()
+            .Select(entity => (Type)entity.GetType().GetField("Item2")!.GetValue(entity)!)
+            .ToHashSet();
+        var usersAndSystemTypes = new[] { typeof(UsersDbContext), typeof(SystemDbContext) }
+            .SelectMany(contextType => contextType.GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance))
+            .Where(property => property.PropertyType.IsAssignableTo(typeof(IQueryable)))
+            .Select(property => property.PropertyType.GetGenericArguments()[0])
+            .ToArray();
+
+        Assert.NotEmpty(usersAndSystemTypes);
+        Assert.All(usersAndSystemTypes, entityType => Assert.Contains(entityType, exportedTypes));
     }
 
     [Fact]
@@ -546,32 +581,6 @@ public sealed class BackupServiceTests : IDisposable
         // Arrange
         var service = CreateService();
 
-        // Mock the storage check to pass
-        var storageInfo = new FolderStorageInfo
-        {
-            Path = Path.GetTempPath(),
-            ResolvedPath = Path.GetTempPath(),
-            FreeSpace = 10_737_418_240, // 10 GB
-            UsedSpace = 1_073_741_824, // 1 GB
-            StorageType = "Fixed",
-            DeviceId = "C:"
-        };
-        _applicationPathsMock.Setup(x => x.BackupPath).Returns(Path.Combine(Path.GetTempPath(), "MulletaFlixTestBackups"));
-
-        // We need to mock StorageHelper.GetFreeSpaceOf
-        // Since it's a static class, we'll just set up a path with enough space
-        // by using a temp directory that should have enough space
-
-        var options = new BackupOptionsDto
-        {
-            Database = true,
-            Metadata = true,
-            Subtitles = true,
-            Trickplay = true
-        };
-
-        // Act - This will fail on the storage check, but that's OK for testing the mock
-        // We just verify the service is created and the mock is called
         var mockDbProvider = new Mock<IDbContextFactory<MulletaFlixDbContext>>();
         var fullService = new BackupService(
             _loggerMock.Object,
@@ -581,9 +590,31 @@ public sealed class BackupServiceTests : IDisposable
             _databaseProviderMock.Object,
             _applicationLifetimeMock.Object);
 
-        // Since we can't easily mock the static StorageHelper, we'll skip this test
-        // and just verify the service construction works
         Assert.NotNull(fullService);
+    }
+
+    [Fact]
+    public async Task CreateBackupAsync_RejectsInsufficientStorage()
+    {
+        using var service = CreateService(new FolderStorageInfo
+        {
+            Path = Path.GetTempPath(),
+            ResolvedPath = Path.GetTempPath(),
+            FreeSpace = 5_368_709_114,
+            UsedSpace = 0,
+            StorageType = "Fixed",
+            DeviceId = "test"
+        });
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => service.CreateBackupAsync(new BackupOptionsDto
+        {
+            Database = false,
+            Metadata = false,
+            Subtitles = false,
+            Trickplay = false
+        }));
+
+        Assert.Contains("Cannot create backup", exception.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -610,13 +641,30 @@ public sealed class BackupServiceTests : IDisposable
             _applicationPathsMock.Setup(paths => paths.DefaultInternalMetadataPath).Returns(Path.Combine(isolatedRoot, "metadata-default"));
 
             var dbContextFactory = new Mock<IDbContextFactory<MulletaFlixDbContext>>(MockBehavior.Strict);
+            var storageSpaceProvider = new Mock<IStorageSpaceProvider>();
+            storageSpaceProvider
+                .Setup(provider => provider.GetFreeSpaceOf(backupPath))
+                .Returns(new FolderStorageInfo
+                {
+                    Path = backupPath,
+                    ResolvedPath = backupPath,
+                    FreeSpace = 10_737_418_240,
+                    StorageType = "Fixed",
+                    DeviceId = "test"
+                });
             var service = new BackupService(
                 _loggerMock.Object,
                 dbContextFactory.Object,
                 _applicationHostMock.Object,
                 _applicationPathsMock.Object,
                 _databaseProviderMock.Object,
-                _applicationLifetimeMock.Object);
+                _applicationLifetimeMock.Object,
+                null,
+                null,
+                null,
+                null,
+                [],
+                storageSpaceProvider.Object);
 
             var result = await service.CreateBackupAsync(new BackupOptionsDto
             {
@@ -1070,6 +1118,197 @@ public sealed class BackupServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task ValidateArchiveIntegrityAsync_RejectsArchiveLimitViolations()
+    {
+        var archivePath = Path.Combine(Path.GetTempPath(), $"mulletaflix-backup-limits-{Guid.NewGuid():N}.zip");
+        try
+        {
+            using (var archive = ZipFile.Open(archivePath, ZipArchiveMode.Create))
+            {
+                foreach (var entryName in new[] { "Data/first.json", "Data/second.json" })
+                {
+                    await using var entry = archive.CreateEntry(entryName).Open();
+                    await entry.WriteAsync("0123456789"u8.ToArray());
+                }
+            }
+
+            await Assert.ThrowsAsync<InvalidDataException>(() => BackupService.ValidateArchiveIntegrityAsync(archivePath, long.MaxValue, 1, 64, 64, 1000));
+            await Assert.ThrowsAsync<InvalidDataException>(() => BackupService.ValidateArchiveIntegrityAsync(archivePath, long.MaxValue, 2, 9, 64, 1000));
+            await Assert.ThrowsAsync<InvalidDataException>(() => BackupService.ValidateArchiveIntegrityAsync(archivePath, long.MaxValue, 2, 64, 19, 1000));
+            await Assert.ThrowsAsync<InvalidDataException>(() => BackupService.ValidateArchiveIntegrityAsync(archivePath, 1, 2, 64, 64, 1000));
+            await Assert.ThrowsAsync<InvalidDataException>(() => BackupService.ValidateArchiveIntegrityAsync(archivePath, long.MaxValue, 2, 64, 64, 1000, maxCentralDirectoryBytes: 1));
+        }
+        finally
+        {
+            if (File.Exists(archivePath))
+            {
+                File.Delete(archivePath);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task ValidateArchiveIntegrityAsync_AcceptsZip64CentralDirectory()
+    {
+        var archivePath = Path.Combine(Path.GetTempPath(), $"mulletaflix-backup-zip64-{Guid.NewGuid():N}.zip");
+        try
+        {
+            using (var archive = ZipFile.Open(archivePath, ZipArchiveMode.Create))
+            await using (var entry = archive.CreateEntry("Data/sample.json").Open())
+            {
+                await entry.WriteAsync("{}"u8.ToArray());
+            }
+
+            var classicArchive = await File.ReadAllBytesAsync(archivePath);
+            var endRecordSignature = new byte[] { 0x50, 0x4b, 0x05, 0x06 };
+            var endRecordOffset = classicArchive.AsSpan().IndexOf(endRecordSignature);
+            Assert.True(endRecordOffset >= 0);
+
+            const int Zip64EndRecordLength = 56;
+            const int Zip64LocatorLength = 20;
+            var zip64Archive = new byte[classicArchive.Length + Zip64EndRecordLength + Zip64LocatorLength];
+            classicArchive.AsSpan(0, endRecordOffset).CopyTo(zip64Archive);
+            var zip64EndRecordOffset = endRecordOffset;
+            var locatorOffset = zip64EndRecordOffset + Zip64EndRecordLength;
+            var endRecordWithZip64Offset = locatorOffset + Zip64LocatorLength;
+            var zip64Record = zip64Archive.AsSpan(zip64EndRecordOffset, Zip64EndRecordLength);
+            BinaryPrimitives.WriteUInt32LittleEndian(zip64Record, 0x06064b50);
+            BinaryPrimitives.WriteUInt64LittleEndian(zip64Record[4..], 44);
+            BinaryPrimitives.WriteUInt16LittleEndian(zip64Record[12..], 45);
+            BinaryPrimitives.WriteUInt16LittleEndian(zip64Record[14..], 45);
+            BinaryPrimitives.WriteUInt64LittleEndian(zip64Record[24..], BinaryPrimitives.ReadUInt16LittleEndian(classicArchive.AsSpan(endRecordOffset + 8)));
+            BinaryPrimitives.WriteUInt64LittleEndian(zip64Record[32..], BinaryPrimitives.ReadUInt16LittleEndian(classicArchive.AsSpan(endRecordOffset + 10)));
+            BinaryPrimitives.WriteUInt64LittleEndian(zip64Record[40..], BinaryPrimitives.ReadUInt32LittleEndian(classicArchive.AsSpan(endRecordOffset + 12)));
+            BinaryPrimitives.WriteUInt64LittleEndian(zip64Record[48..], BinaryPrimitives.ReadUInt32LittleEndian(classicArchive.AsSpan(endRecordOffset + 16)));
+
+            var locator = zip64Archive.AsSpan(locatorOffset, Zip64LocatorLength);
+            BinaryPrimitives.WriteUInt32LittleEndian(locator, 0x07064b50);
+            BinaryPrimitives.WriteUInt64LittleEndian(locator[8..], (ulong)zip64EndRecordOffset);
+            BinaryPrimitives.WriteUInt32LittleEndian(locator[16..], 1);
+            classicArchive.AsSpan(endRecordOffset).CopyTo(zip64Archive.AsSpan(endRecordWithZip64Offset));
+            BinaryPrimitives.WriteUInt16LittleEndian(zip64Archive.AsSpan(endRecordWithZip64Offset + 8), ushort.MaxValue);
+            BinaryPrimitives.WriteUInt16LittleEndian(zip64Archive.AsSpan(endRecordWithZip64Offset + 10), ushort.MaxValue);
+            BinaryPrimitives.WriteUInt32LittleEndian(zip64Archive.AsSpan(endRecordWithZip64Offset + 12), uint.MaxValue);
+            BinaryPrimitives.WriteUInt32LittleEndian(zip64Archive.AsSpan(endRecordWithZip64Offset + 16), uint.MaxValue);
+            await File.WriteAllBytesAsync(archivePath, zip64Archive);
+
+            await BackupService.ValidateArchiveIntegrityAsync(archivePath);
+        }
+        finally
+        {
+            if (File.Exists(archivePath))
+            {
+                File.Delete(archivePath);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task ValidateArchiveIntegrityAsync_RejectsExcessiveCompressionRatio()
+    {
+        var archivePath = Path.Combine(Path.GetTempPath(), $"mulletaflix-backup-ratio-{Guid.NewGuid():N}.zip");
+        try
+        {
+            using (var archive = ZipFile.Open(archivePath, ZipArchiveMode.Create))
+            await using (var entry = archive.CreateEntry("Data/repetitive.json").Open())
+            {
+                await entry.WriteAsync(Enumerable.Repeat((byte)'A', 4096).ToArray());
+            }
+
+            await Assert.ThrowsAsync<InvalidDataException>(() => BackupService.ValidateArchiveIntegrityAsync(archivePath, long.MaxValue, 1, long.MaxValue, long.MaxValue, 2));
+        }
+        finally
+        {
+            if (File.Exists(archivePath))
+            {
+                File.Delete(archivePath);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task ValidateArchiveIntegrityAsync_StopsWhenActualExpansionExceedsRatioLimit()
+    {
+        var archivePath = Path.Combine(Path.GetTempPath(), $"mulletaflix-backup-forged-size-{Guid.NewGuid():N}.zip");
+        try
+        {
+            using (var archive = ZipFile.Open(archivePath, ZipArchiveMode.Create))
+            await using (var entry = archive.CreateEntry("Data/repetitive.json").Open())
+            {
+                await entry.WriteAsync(Enumerable.Repeat((byte)'A', 4096).ToArray());
+            }
+
+            var archiveBytes = await File.ReadAllBytesAsync(archivePath);
+            var signature = new byte[] { 0x50, 0x4b, 0x01, 0x02 };
+            var centralDirectoryOffset = archiveBytes.AsSpan().IndexOf(signature);
+            Assert.True(centralDirectoryOffset >= 0);
+            BinaryPrimitives.WriteUInt32LittleEndian(archiveBytes.AsSpan(centralDirectoryOffset + 24), 1);
+            await File.WriteAllBytesAsync(archivePath, archiveBytes);
+
+            await Assert.ThrowsAsync<InvalidDataException>(() => BackupService.ValidateArchiveIntegrityAsync(archivePath, long.MaxValue, 1, long.MaxValue, long.MaxValue, 2));
+        }
+        finally
+        {
+            if (File.Exists(archivePath))
+            {
+                File.Delete(archivePath);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task ValidateArchiveIntegrityAsync_StopsWhenCompressedLengthIsForged()
+    {
+        var archivePath = Path.Combine(Path.GetTempPath(), $"mulletaflix-backup-forged-compressed-size-{Guid.NewGuid():N}.zip");
+        try
+        {
+            long compressedLength;
+            using (var archive = ZipFile.Open(archivePath, ZipArchiveMode.Create))
+            await using (var entry = archive.CreateEntry("Data/repetitive.json").Open())
+            {
+                await entry.WriteAsync(Enumerable.Repeat((byte)'A', 1_000_000).ToArray());
+            }
+
+            using (var archive = ZipFile.OpenRead(archivePath))
+            {
+                compressedLength = archive.Entries[0].CompressedLength;
+            }
+
+            const int forgedCompressedLength = 600_000;
+            var archiveBytes = await File.ReadAllBytesAsync(archivePath);
+            var localHeaderSignature = new byte[] { 0x50, 0x4b, 0x03, 0x04 };
+            var centralDirectorySignature = new byte[] { 0x50, 0x4b, 0x01, 0x02 };
+            var endRecordSignature = new byte[] { 0x50, 0x4b, 0x05, 0x06 };
+            var localHeaderOffset = archiveBytes.AsSpan().IndexOf(localHeaderSignature);
+            var centralDirectoryOffset = archiveBytes.AsSpan().IndexOf(centralDirectorySignature);
+            var endRecordOffset = archiveBytes.AsSpan().IndexOf(endRecordSignature);
+            Assert.True(localHeaderOffset >= 0 && centralDirectoryOffset >= 0 && endRecordOffset >= 0);
+            var dataOffset = localHeaderOffset + 30
+                + BinaryPrimitives.ReadUInt16LittleEndian(archiveBytes.AsSpan(localHeaderOffset + 26))
+                + BinaryPrimitives.ReadUInt16LittleEndian(archiveBytes.AsSpan(localHeaderOffset + 28));
+            var compressedDataEnd = dataOffset + checked((int)compressedLength);
+            var paddingLength = forgedCompressedLength - checked((int)compressedLength);
+            var forgedArchiveBytes = new byte[archiveBytes.Length + paddingLength];
+            archiveBytes.AsSpan(0, compressedDataEnd).CopyTo(forgedArchiveBytes);
+            archiveBytes.AsSpan(compressedDataEnd).CopyTo(forgedArchiveBytes.AsSpan(compressedDataEnd + paddingLength));
+            var forgedCentralDirectoryOffset = centralDirectoryOffset + paddingLength;
+            var forgedEndRecordOffset = endRecordOffset + paddingLength;
+            BinaryPrimitives.WriteUInt32LittleEndian(forgedArchiveBytes.AsSpan(forgedCentralDirectoryOffset + 20), forgedCompressedLength);
+            BinaryPrimitives.WriteUInt32LittleEndian(forgedArchiveBytes.AsSpan(forgedEndRecordOffset + 16), checked((uint)forgedCentralDirectoryOffset));
+            await File.WriteAllBytesAsync(archivePath, forgedArchiveBytes);
+
+            await Assert.ThrowsAsync<InvalidDataException>(() => BackupService.ValidateArchiveIntegrityAsync(archivePath, long.MaxValue, 1, long.MaxValue, long.MaxValue, 2));
+        }
+        finally
+        {
+            if (File.Exists(archivePath))
+            {
+                File.Delete(archivePath);
+            }
+        }
+    }
+
+    [Fact]
     public async Task ValidateArchiveIntegrityAsync_RejectsTruncatedArchive()
     {
         var archivePath = Path.Combine(Path.GetTempPath(), $"mulletaflix-backup-truncated-{Guid.NewGuid():N}.zip");
@@ -1206,13 +1445,81 @@ public sealed class BackupServiceTests : IDisposable
             archiveBytes[markerOffset] ^= 0x01;
             await File.WriteAllBytesAsync(archivePath, archiveBytes);
 
-            var service = CreateService();
+            using var service = CreateService();
             await Assert.ThrowsAsync<InvalidDataException>(() => service.RestoreBackupAsync(archivePath));
+
+            using var restartedService = CreateService();
+            var history = Assert.Single(await restartedService.GetBackupHistory());
+            Assert.Equal("restore", history.Key);
+            Assert.Equal(TaskCompletionStatus.Failed, history.Status);
+            Assert.Equal(archivePath, history.Path);
+            Assert.Equal("Restore failed. Check the server log for details.", history.ErrorMessage);
+            Assert.Empty(history.LongErrorMessage);
 
             Assert.Equal(existingContent, await File.ReadAllTextAsync(existingConfigPath));
             Assert.False(File.Exists(Path.Combine(configPath, "restored-user.json")));
-            Assert.False(Directory.Exists(Path.Combine(isolatedRoot, "data")));
+            Assert.Equal(["BackupExecutionHistory.json"], Directory.GetFiles(dataPath).Select(Path.GetFileName));
             Assert.False(Directory.Exists(Path.Combine(isolatedRoot, "root")));
+        }
+        finally
+        {
+            if (Directory.Exists(isolatedRoot))
+            {
+                Directory.Delete(isolatedRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task RestoreBackupAsync_RejectsOversizedManifestBeforeCreatingRestoreSidecars()
+    {
+        var isolatedRoot = CreateRestoreTestRoot("oversized-restore-manifest");
+        var configPath = Path.Combine(isolatedRoot, "config");
+        var archivePath = Path.Combine(isolatedRoot, "oversized-manifest.zip");
+        var existingConfigPath = Path.Combine(configPath, "server.json");
+        var restoreSidecarCreated = false;
+        Directory.CreateDirectory(configPath);
+
+        try
+        {
+            _applicationPathsMock.Setup(paths => paths.ConfigurationDirectoryPath).Returns(configPath);
+            _applicationPathsMock.Setup(paths => paths.DataPath).Returns(Path.Combine(isolatedRoot, "data"));
+            _applicationPathsMock.Setup(paths => paths.CachePath).Returns(Path.Combine(isolatedRoot, "cache"));
+            _applicationPathsMock.Setup(paths => paths.ProgramDataPath).Returns(Path.Combine(isolatedRoot, "program-data"));
+            _applicationPathsMock.Setup(paths => paths.RootFolderPath).Returns(Path.Combine(isolatedRoot, "root"));
+            _applicationPathsMock.Setup(paths => paths.InternalMetadataPath).Returns(Path.Combine(isolatedRoot, "metadata"));
+            _applicationPathsMock.Setup(paths => paths.DefaultInternalMetadataPath).Returns(Path.Combine(isolatedRoot, "metadata-default"));
+
+            const string existingContent = "keep-existing-config";
+            await File.WriteAllTextAsync(existingConfigPath, existingContent);
+            var validManifest = JsonSerializer.Serialize(new BackupManifest
+            {
+                ServerVersion = new Version(10, 0, 0),
+                BackupEngineVersion = new Version(0, 2, 0),
+                DateCreated = DateTimeOffset.UtcNow,
+                DatabaseTables = Array.Empty<string>(),
+                Options = new BackupOptions
+                {
+                    Database = false,
+                    Metadata = false,
+                    Subtitles = false,
+                    Trickplay = false
+                }
+            });
+            var incompressiblePadding = Convert.ToBase64String(RandomNumberGenerator.GetBytes(12 * 1024 * 1024 + 1));
+            var incompressibleManifest = validManifest.Insert(validManifest.Length - 1, ",\"padding\":\"" + incompressiblePadding + "\"");
+            using (var archive = ZipFile.Open(archivePath, ZipArchiveMode.Create))
+            {
+                await WriteArchiveEntryAsync(archive, "manifest.json", incompressibleManifest);
+            }
+
+            var error = await Assert.ThrowsAsync<InvalidDataException>(
+                () => CreateService(restoreBackupSidecarCreatedForTesting: _ => restoreSidecarCreated = true).RestoreBackupAsync(archivePath));
+
+            Assert.Contains("manifest", error.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(existingContent, await File.ReadAllTextAsync(existingConfigPath));
+            Assert.False(restoreSidecarCreated);
+            Assert.Equal(["BackupExecutionHistory.json"], Directory.GetFiles(Path.Combine(isolatedRoot, "data")).Select(Path.GetFileName));
         }
         finally
         {
@@ -1412,6 +1719,7 @@ public sealed class BackupServiceTests : IDisposable
 
     [Theory]
     [InlineData("Config/NUL.txt")]
+    [InlineData("Config/ NUL.txt")]
     [InlineData("Config/COM¹.txt")]
     [InlineData("Config/COM².txt")]
     [InlineData("Config/COM³.txt")]
@@ -1537,6 +1845,90 @@ public sealed class BackupServiceTests : IDisposable
             if (Directory.Exists(linkPath))
             {
                 Directory.Delete(linkPath);
+            }
+
+            if (Directory.Exists(isolatedRoot))
+            {
+                Directory.Delete(isolatedRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task RestoreBackupAsync_DoesNotFollowRestoreRootPathReplacementAfterOpeningDirectory()
+    {
+        Assert.SkipWhen(!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux(), "Restore directory handles support Windows and Linux.");
+
+        var isolatedRoot = CreateRestoreTestRoot("restore-root-path-replacement");
+        var configPath = Path.Combine(isolatedRoot, "config");
+        var displacedConfigPath = Path.Combine(isolatedRoot, "config-displaced");
+        var outsidePath = Path.Combine(isolatedRoot, "outside");
+        var archivePath = Path.Combine(isolatedRoot, "restore.zip");
+        var targetPath = Path.Combine(configPath, "server.json");
+        var outsideFilePath = Path.Combine(outsidePath, "server.json");
+        Directory.CreateDirectory(configPath);
+        Directory.CreateDirectory(outsidePath);
+        await File.WriteAllTextAsync(targetPath, "original-content");
+        await File.WriteAllTextAsync(outsideFilePath, "outside-sentinel");
+
+        var swapped = false;
+        var renameWasBlocked = false;
+        try
+        {
+            _applicationPathsMock.Setup(paths => paths.ConfigurationDirectoryPath).Returns(configPath);
+            _applicationPathsMock.Setup(paths => paths.DataPath).Returns(Path.Combine(isolatedRoot, "data"));
+            _applicationPathsMock.Setup(paths => paths.CachePath).Returns(Path.Combine(isolatedRoot, "cache"));
+            _applicationPathsMock.Setup(paths => paths.ProgramDataPath).Returns(Path.Combine(isolatedRoot, "program-data"));
+            _applicationPathsMock.Setup(paths => paths.RootFolderPath).Returns(Path.Combine(isolatedRoot, "root"));
+            _applicationPathsMock.Setup(paths => paths.InternalMetadataPath).Returns(Path.Combine(isolatedRoot, "metadata"));
+            _applicationPathsMock.Setup(paths => paths.DefaultInternalMetadataPath).Returns(Path.Combine(isolatedRoot, "metadata-default"));
+
+            var manifest = new BackupManifest
+            {
+                ServerVersion = new Version(10, 0, 0),
+                BackupEngineVersion = new Version(0, 2, 0),
+                DateCreated = DateTimeOffset.UtcNow,
+                DatabaseTables = [],
+                Options = new BackupOptions { Database = false, Metadata = false, Subtitles = false, Trickplay = false }
+            };
+            using (var archive = ZipFile.Open(archivePath, ZipArchiveMode.Create))
+            {
+                await WriteArchiveEntryAsync(archive, "manifest.json", JsonSerializer.Serialize(manifest));
+                await WriteArchiveEntryAsync(archive, "Config/server.json", "restored-content");
+            }
+
+            var service = CreateService(restoreBackupSidecarCreatedForTesting: _ =>
+            {
+                try
+                {
+                    Directory.Move(configPath, displacedConfigPath);
+                    Directory.CreateSymbolicLink(configPath, outsidePath);
+                    swapped = true;
+                }
+                catch (IOException) when (OperatingSystem.IsWindows())
+                {
+                    renameWasBlocked = true;
+                }
+                catch (UnauthorizedAccessException) when (OperatingSystem.IsWindows())
+                {
+                    renameWasBlocked = true;
+                }
+            });
+
+            await service.RestoreBackupAsync(archivePath);
+
+            Assert.Equal(OperatingSystem.IsWindows(), renameWasBlocked);
+            Assert.Equal(OperatingSystem.IsLinux(), swapped);
+            Assert.Equal("outside-sentinel", await File.ReadAllTextAsync(outsideFilePath));
+            Assert.Equal(
+                "restored-content",
+                await File.ReadAllTextAsync(swapped ? Path.Combine(displacedConfigPath, "server.json") : targetPath));
+        }
+        finally
+        {
+            if (Directory.Exists(configPath) && (File.GetAttributes(configPath) & FileAttributes.ReparsePoint) != 0)
+            {
+                Directory.Delete(configPath);
             }
 
             if (Directory.Exists(isolatedRoot))
@@ -2191,7 +2583,7 @@ public sealed class BackupServiceTests : IDisposable
                 await WriteArchiveEntryAsync(archive, "Root/fixture.nfo", "<movie><title>Recovered fixture</title></movie>");
             }
 
-            var service = CreateService();
+            using var service = CreateService();
             var restoreTimer = Stopwatch.StartNew();
             await service.RestoreBackupAsync(archivePath);
             restoreTimer.Stop();
@@ -2199,7 +2591,8 @@ public sealed class BackupServiceTests : IDisposable
             var restoreOperationLeasePath = Path.Combine(programDataPath, "restore-recovery", "restore-operation.lock");
             var restoredFiles = Directory.GetFiles(isolatedRoot, "*", SearchOption.AllDirectories)
                 .Where(path => !string.Equals(path, archivePath, StringComparison.OrdinalIgnoreCase)
-                    && !string.Equals(path, restoreOperationLeasePath, StringComparison.OrdinalIgnoreCase))
+                    && !string.Equals(path, restoreOperationLeasePath, StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(path, Path.Combine(dataPath, "BackupExecutionHistory.json"), StringComparison.OrdinalIgnoreCase))
                 .ToArray();
             Assert.Equal(4, restoredFiles.Length);
             Assert.True(File.Exists(restoreOperationLeasePath));
@@ -2210,6 +2603,14 @@ public sealed class BackupServiceTests : IDisposable
             Assert.Contains("Recovered fixture", await File.ReadAllTextAsync(Path.Combine(rootPath, "fixture.nfo")), StringComparison.Ordinal);
             Assert.True(double.IsFinite(restoreTimer.Elapsed.TotalSeconds));
             Assert.True(restoreTimer.Elapsed >= TimeSpan.Zero);
+
+            using var restartedService = CreateService();
+            var history = Assert.Single(await restartedService.GetBackupHistory());
+            Assert.Equal("restore", history.Key);
+            Assert.Equal("Full system restore", history.Name);
+            Assert.Equal(TaskCompletionStatus.Completed, history.Status);
+            Assert.Equal(archivePath, history.Path);
+            Assert.True(history.EndTimeUtc >= history.StartTimeUtc);
         }
         finally
         {
@@ -2255,6 +2656,92 @@ public sealed class BackupServiceTests : IDisposable
             Assert.NotNull(result);
             Assert.Equal(new FileInfo(archivePath).Length, result.SizeBytes);
             Assert.True(result.SizeBytes > 0);
+        }
+        finally
+        {
+            if (Directory.Exists(isolatedRoot))
+            {
+                Directory.Delete(isolatedRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task GetBackupManifest_RejectsManifestAboveConfiguredLimit()
+    {
+        var isolatedRoot = Path.Combine(Path.GetTempPath(), $"mulletaflix-manifest-limit-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(isolatedRoot);
+        var archivePath = Path.Combine(isolatedRoot, "backup.zip");
+
+        try
+        {
+            using (var archive = ZipFile.Open(archivePath, ZipArchiveMode.Create))
+            {
+                await WriteArchiveEntryAsync(archive, "manifest.json", "{\"extra\":\"" + new string('a', 16 * 1024 * 1024) + "\"}");
+            }
+
+            var result = await CreateService().GetBackupManifest(archivePath);
+
+            Assert.Null(result);
+        }
+        finally
+        {
+            if (Directory.Exists(isolatedRoot))
+            {
+                Directory.Delete(isolatedRoot, recursive: true);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GetBackupManifest_RejectsDuplicateOrCaseAliasedManifestEntries(bool useCaseAlias)
+    {
+        var isolatedRoot = Path.Combine(_testProgramDataPath, $"duplicate-manifest-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(isolatedRoot);
+        var archivePath = Path.Combine(isolatedRoot, "duplicate-manifest.zip");
+        var configPath = _applicationPathsMock.Object.ConfigurationDirectoryPath;
+        var existingConfigPath = Path.Combine(configPath, "server.json");
+        var restoreSidecarCreated = false;
+        Directory.CreateDirectory(configPath);
+        _applicationPathsMock.Setup(paths => paths.CachePath).Returns(Path.Combine(_testProgramDataPath, "cache"));
+
+        try
+        {
+            var manifest = new BackupManifest
+            {
+                ServerVersion = new Version(10, 0, 0),
+                BackupEngineVersion = new Version(0, 2, 0),
+                DateCreated = DateTimeOffset.UtcNow,
+                DatabaseTables = Array.Empty<string>(),
+                Options = new BackupOptions
+                {
+                    Database = false,
+                    Metadata = false,
+                    Subtitles = false,
+                    Trickplay = false
+                }
+            };
+            using (var archive = ZipFile.Open(archivePath, ZipArchiveMode.Create))
+            {
+                await WriteArchiveEntryAsync(archive, "manifest.json", JsonSerializer.Serialize(manifest));
+                await WriteArchiveEntryAsync(
+                    archive,
+                    useCaseAlias ? "Manifest.json" : "manifest.json",
+                    JsonSerializer.Serialize(manifest));
+            }
+
+            _applicationPathsMock.Setup(paths => paths.BackupPath).Returns(isolatedRoot);
+            const string existingContent = "keep-existing-config";
+            await File.WriteAllTextAsync(existingConfigPath, existingContent);
+            var service = CreateService(restoreBackupSidecarCreatedForTesting: _ => restoreSidecarCreated = true);
+
+            Assert.Null(await service.GetBackupManifest(archivePath));
+            Assert.Empty(await service.EnumerateBackups());
+            await Assert.ThrowsAsync<InvalidDataException>(() => service.RestoreBackupAsync(archivePath));
+            Assert.Equal(existingContent, await File.ReadAllTextAsync(existingConfigPath));
+            Assert.False(restoreSidecarCreated);
         }
         finally
         {
@@ -2694,7 +3181,27 @@ public sealed class BackupServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task RecoverInterruptedRestoreAsync_RejectsJournalInsideRestoreRootBeforeCreatingLease()
+    public async Task RecoverInterruptedRestoreAsync_RejectsJournalInsideRestoreRootBeforeReplay()
+    {
+        if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux())
+        {
+            Assert.Skip("Restore recovery requires Windows or Linux.");
+        }
+
+        _applicationPathsMock.Setup(paths => paths.ConfigurationDirectoryPath)
+            .Returns(Directory.GetParent(_testProgramDataPath)!.FullName);
+        var archivePath = Path.Combine(_testProgramDataPath, "pending-restore.zip");
+        await File.WriteAllTextAsync(archivePath, "pending restore archive");
+        await CreateRecoveryJournal(_testProgramDataPath).CreateAsync(archivePath);
+        var service = CreateService();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.RecoverInterruptedRestoreAsync());
+
+        Assert.True(new BackupRestoreRecoveryJournal(_testProgramDataPath).JournalExists());
+    }
+
+    [Fact]
+    public async Task RecoverInterruptedRestoreAsync_WithoutPendingRestoreDoesNotValidateRestoreRoots()
     {
         if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux())
         {
@@ -2705,9 +3212,8 @@ public sealed class BackupServiceTests : IDisposable
             .Returns(Directory.GetParent(_testProgramDataPath)!.FullName);
         var service = CreateService();
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => service.RecoverInterruptedRestoreAsync());
-
-        Assert.False(Directory.Exists(Path.Combine(_testProgramDataPath, "restore-recovery")));
+        Assert.Null(await service.RecoverInterruptedRestoreAsync());
+        Assert.False(new BackupRestoreRecoveryJournal(_testProgramDataPath).JournalExists());
     }
 
     [Fact]
@@ -3291,6 +3797,82 @@ public sealed class BackupServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task RestoreBackupAsync_RequestsRestartWhenRollbackCannotRestoreBackupSidecar()
+    {
+        Assert.SkipWhen(!OperatingSystem.IsWindows(), "Windows sharing rules are required to block rollback of an open sidecar.");
+
+        var isolatedRoot = CreateRestoreTestRoot("rollback-failure-restart");
+        var configPath = Path.Combine(isolatedRoot, "config");
+        var archivePath = Path.Combine(isolatedRoot, "rollback-failure.zip");
+        var targetPath = Path.Combine(configPath, "server.json");
+        var programDataPath = Path.Combine(isolatedRoot, "program-data");
+        Directory.CreateDirectory(configPath);
+        Directory.CreateDirectory(programDataPath);
+        await File.WriteAllTextAsync(targetPath, "original-content");
+
+        FileStream? backupLock = null;
+        try
+        {
+            _applicationHostMock.SetupProperty(host => host.ShouldRestart);
+            _applicationPathsMock.Setup(paths => paths.ConfigurationDirectoryPath).Returns(configPath);
+            _applicationPathsMock.Setup(paths => paths.DataPath).Returns(Path.Combine(isolatedRoot, "data"));
+            _applicationPathsMock.Setup(paths => paths.CachePath).Returns(Path.Combine(isolatedRoot, "cache"));
+            _applicationPathsMock.Setup(paths => paths.ProgramDataPath).Returns(programDataPath);
+            _applicationPathsMock.Setup(paths => paths.RootFolderPath).Returns(Path.Combine(isolatedRoot, "root"));
+            _applicationPathsMock.Setup(paths => paths.InternalMetadataPath).Returns(Path.Combine(isolatedRoot, "metadata"));
+            _applicationPathsMock.Setup(paths => paths.DefaultInternalMetadataPath).Returns(Path.Combine(isolatedRoot, "metadata-default"));
+
+            var manifest = new BackupManifest
+            {
+                ServerVersion = new Version(10, 0, 0),
+                BackupEngineVersion = new Version(0, 2, 0),
+                DateCreated = DateTimeOffset.UtcNow,
+                DatabaseTables = [],
+                Options = new BackupOptions { Database = false, Metadata = false, Subtitles = false, Trickplay = false }
+            };
+            using (var archive = ZipFile.Open(archivePath, ZipArchiveMode.Create))
+            {
+                await WriteArchiveEntryAsync(archive, "manifest.json", JsonSerializer.Serialize(manifest));
+                await WriteArchiveEntryAsync(archive, "Config/server.json", "replacement-content");
+            }
+
+            var service = CreateService(restoreBackupSidecarCreatedForTesting: path =>
+            {
+                backupLock = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                throw new IOException("Injected failure after original file moved to its recovery sidecar.");
+            });
+            await Assert.ThrowsAsync<IOException>(() => service.RestoreBackupAsync(archivePath));
+
+            var journal = CreateRecoveryJournal(programDataPath);
+            Assert.True(_applicationHostMock.Object.ShouldRestart);
+            _applicationHostMock.Verify(host => host.NotifyPendingRestart(), Times.Once);
+            Assert.NotNull(await journal.ReadAsync());
+            Assert.NotNull(backupLock);
+            Assert.Contains(Directory.EnumerateFiles(configPath), path => path.EndsWith(".bak", StringComparison.Ordinal));
+
+            await backupLock.DisposeAsync();
+            backupLock = null;
+            await service.RecoverInterruptedRestoreAsync();
+
+            Assert.Equal("replacement-content", await File.ReadAllTextAsync(targetPath));
+            Assert.Null(await journal.ReadAsync());
+            Assert.Empty(Directory.EnumerateFiles(configPath, ".mfx-restore-*.bak"));
+        }
+        finally
+        {
+            if (backupLock is not null)
+            {
+                await backupLock.DisposeAsync();
+            }
+
+            if (Directory.Exists(isolatedRoot))
+            {
+                Directory.Delete(isolatedRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
     [SupportedOSPlatform("windows")]
     public async Task RestoreBackupAsync_PreservesJournalWhenCreatedDirectoryParentBecomesUntrusted()
     {
@@ -3433,17 +4015,26 @@ public sealed class BackupServiceTests : IDisposable
             watcher.EnableRaisingEvents = true;
 
             restoreProcess = StartRestoreCrashTestProcess("restore", isolatedRoot);
-            var restoreFinished = restoreProcess.WaitForExitAsync();
-            var firstStagingFile = await Task.WhenAny(stagingFileCreated.Task, restoreFinished, Task.Delay(TimeSpan.FromSeconds(60))).ConfigureAwait(false);
-            Assert.Same(stagingFileCreated.Task, firstStagingFile);
+            var cancellationToken = TestContext.Current.CancellationToken;
+            var restoreFinished = restoreProcess.WaitForExitAsync(cancellationToken);
+            await stagingFileCreated.Task.WaitAsync(TimeSpan.FromSeconds(60), cancellationToken);
+
+            var journal = CreateRecoveryJournal(programDataPath);
+            var journalEntry = await journal.ReadAsync(cancellationToken);
+            var journalDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
+            while (journalEntry is null && DateTime.UtcNow < journalDeadline)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(10), cancellationToken);
+                journalEntry = await journal.ReadAsync(cancellationToken);
+            }
+
+            Assert.NotNull(journalEntry);
 
             restoreProcess.Kill(entireProcessTree: true);
-            await restoreProcess.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
+            await restoreProcess.WaitForExitAsync(cancellationToken).WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
             restoreProcess.Dispose();
             restoreProcess = null;
 
-            var journal = CreateRecoveryJournal(programDataPath);
-            Assert.NotNull(await journal.ReadAsync());
             Assert.True(Directory.EnumerateFiles(configPath, ".mfx-restore-*.tmp").Any());
 
             recoveryProcess = StartRestoreCrashTestProcess("recover", isolatedRoot);

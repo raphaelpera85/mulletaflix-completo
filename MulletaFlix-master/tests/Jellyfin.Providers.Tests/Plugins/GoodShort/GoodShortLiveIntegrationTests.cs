@@ -15,8 +15,8 @@ namespace Jellyfin.Providers.Tests.Plugins.GoodShort
     /// Live verification against the real GoodShort site.
     /// </summary>
     /// <remarks>
-    /// Live requests require <c>MULLETAFLIX_RUN_LIVE_PROVIDER_TESTS=1</c> and must never gate a build.
-    /// Run this category on demand with <c>dotnet test --filter "Category=ExternalLive"</c>.
+    /// Tests are skipped by default and reach the public internet only when the explicit live-provider
+    /// environment switch is set.
     /// It exists because every other test in this folder uses a captured payload, and a captured
     /// payload cannot prove that GoodShort still answers the way it did when the fixtures were taken.
     /// </remarks>
@@ -39,7 +39,7 @@ namespace Jellyfin.Providers.Tests.Plugins.GoodShort
         [Fact]
         public async Task GetSeries_ReadsBothReportedSeriesWithTheirCompleteEpisodeList()
         {
-            ProviderLiveTestEnvironment.SkipUnlessEnabled();
+            LiveProviderIntegrationTestEnvironment.SkipUnlessEnabled();
             using var client = CreateClient();
 
             foreach (var url in new[] { FirstSeriesUrl, SecondSeriesUrl })
@@ -76,7 +76,7 @@ namespace Jellyfin.Providers.Tests.Plugins.GoodShort
         [Fact]
         public async Task Search_ReturnsTheSeriesForItsOwnTitle()
         {
-            ProviderLiveTestEnvironment.SkipUnlessEnabled();
+            LiveProviderIntegrationTestEnvironment.SkipUnlessEnabled();
             using var client = CreateClient();
 
             var matches = await client.SearchAsync(
@@ -95,7 +95,7 @@ namespace Jellyfin.Providers.Tests.Plugins.GoodShort
         [Fact]
         public async Task GetSeries_ReturnsNothingForAnIdThatDoesNotExist()
         {
-            ProviderLiveTestEnvironment.SkipUnlessEnabled();
+            LiveProviderIntegrationTestEnvironment.SkipUnlessEnabled();
             using var client = CreateClient();
 
             var series = await client.GetSeriesAsync("99999999999999", null, CancellationToken.None);

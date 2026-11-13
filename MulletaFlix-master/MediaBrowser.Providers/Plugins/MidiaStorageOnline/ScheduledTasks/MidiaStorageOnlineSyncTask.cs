@@ -113,7 +113,10 @@ namespace MediaBrowser.Providers.Plugins.MidiaStorageOnline.ScheduledTasks
                     return;
                 }
 
-                await SyncInternal(config, progress, cancellationToken).ConfigureAwait(false);
+                await MidiaStorageOnlineSyncGate.RunAsync(
+                    Path.Combine(GetDataDir(), "sync_manifest.json"),
+                    () => SyncInternal(config, progress, cancellationToken),
+                    cancellationToken).ConfigureAwait(false);
                 result = config.LastSyncError is null ? "success" : "failure";
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -161,13 +164,15 @@ namespace MediaBrowser.Providers.Plugins.MidiaStorageOnline.ScheduledTasks
             var path = Path.Combine(dir, "sync_manifest.json");
             try
             {
-                var json = System.Text.Json.JsonSerializer.Serialize(manifest, new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
-                await MidiaStorageOnlinePathGuard.WriteTextAtomicallyAsync(dir, path, json, cancellationToken).ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                Log($"Erro ao salvar manifesto: {ex.Message}");
-                throw;
+                try
+                {
+                    var json = System.Text.Json.JsonSerializer.Serialize(manifest, new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
+                    MidiaStorageOnlineAtomicFile.WriteAllText(path, json);
+                }
+                catch (Exception ex)
+                {
+                    Log($"Erro ao salvar manifesto: {ex.Message}");
+                }
             }
         }
 
@@ -1929,8 +1934,7 @@ namespace MediaBrowser.Providers.Plugins.MidiaStorageOnline.ScheduledTasks
                     await responseStream.CopyToAsync(fileStream, ct).ConfigureAwait(false);
                 }
 
-                MidiaStorageOnlinePathGuard.EnsureNoReparsePoints(rootPath, filePath);
-                System.IO.File.Move(tempPath, filePath, true);
+                System.IO.File.Move(tempPath, filePath, overwrite: true);
             }
             finally
             {

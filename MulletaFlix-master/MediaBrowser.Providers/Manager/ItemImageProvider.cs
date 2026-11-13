@@ -160,6 +160,16 @@ namespace MediaBrowser.Providers.Manager
             var typeOptions = libraryOptions.GetTypeOptions(typeName) ?? new TypeOptions { Type = typeName };
             var imageProviders = providers.ToList();
 
+            var serverConfiguration = BaseItem.ConfigurationManager?.Configuration;
+            var preferredImageLanguage = GetPreferredImageLanguage(
+                item,
+                libraryOptions,
+                BaseItem.LibraryManager,
+                serverConfiguration,
+                out var preferredImageCountryCode);
+            var remoteProviders = imageProviders.OfType<IRemoteImageProvider>().ToList();
+            var refreshedRemoteProviders = false;
+
             // track library limits, adding buffer to allow lazy replacing of current images
             var backdropLimit = typeOptions.GetLimit(ImageType.Backdrop) + oldBackdropImages.Length;
             var remoteImageProviders = imageProviders.OfType<IRemoteImageProvider>().ToArray();
@@ -268,26 +278,16 @@ namespace MediaBrowser.Providers.Manager
 
             var downloadedImages = new List<ImageType>();
 
-            var preferredLanguageProviders = remoteImages
-                .Where(image => EnumerableExtensions.MatchesLanguage(preferredLanguage, image.Language))
-                .Select(image => image.ProviderName)
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-            foreach (var provider in imageProviders.OrderBy(provider =>
-                         provider is IRemoteImageProvider remoteProvider
-                         && !preferredLanguageProviders.Contains(remoteProvider.Name) ? 1 : 0))
+            foreach (var provider in imageProviders)
             {
                 if (provider is IRemoteImageProvider remoteProvider)
                 {
-                    if (!providersNeedingRefresh.Contains(remoteProvider))
+                    if (!refreshedRemoteProviders)
                     {
-                        continue;
+                        await RefreshFromProviders(item, remoteProviders, refreshOptions, typeOptions, preferredImageLanguage, preferredImageCountryCode, backdropLimit, downloadedImages, result, cancellationToken).ConfigureAwait(false);
+                        refreshedRemoteProviders = true;
                     }
 
-                    var providerImages = remoteImages.Where(image =>
-                        string.Equals(image.ProviderName, remoteProvider.Name, StringComparison.OrdinalIgnoreCase)
-                        || (remoteImageProviders.Length == 1 && string.IsNullOrWhiteSpace(image.ProviderName)));
-                    await RefreshFromProvider(item, remoteProvider, providerImages, preferredLanguage, imageTypesToReplace, refreshOptions, typeOptions, backdropLimit, downloadedImages, result, cancellationToken).ConfigureAwait(false);
                     continue;
                 }
 
@@ -348,7 +348,9 @@ namespace MediaBrowser.Providers.Manager
                             {
                                 var mimeType = response.Format.GetMimeType();
 
-                                await _providerManager.SaveImage(item, response.Stream, mimeType, imageType, null, cancellationToken).ConfigureAwait(false);
+                                var index = item.AllowsMultipleImages(imageType) ? item.GetImages(imageType).Count() : 0;
+                                await _providerManager.SaveImage(item, response.Stream, mimeType, imageType, index, cancellationToken).ConfigureAwait(false);
+                                item.GetImageInfo(imageType, index)!.ProviderName = provider.Name;
                             }
                             else
                             {
@@ -369,7 +371,9 @@ namespace MediaBrowser.Providers.Manager
                                 {
                                     var mimeType = MimeTypes.GetMimeType(response.Path);
 
-                                    await _providerManager.SaveImage(item, response.Path, mimeType, imageType, null, null, cancellationToken).ConfigureAwait(false);
+                                    var index = item.AllowsMultipleImages(imageType) ? item.GetImages(imageType).Count() : 0;
+                                    await _providerManager.SaveImage(item, response.Path, mimeType, imageType, index, null, cancellationToken).ConfigureAwait(false);
+                                    item.GetImageInfo(imageType, index)!.ProviderName = provider.Name;
                                 }
 
                             }
@@ -400,28 +404,26 @@ namespace MediaBrowser.Providers.Manager
         }
 
         /// <summary>
-        /// Refreshes from a remote provider.
+        /// Refreshes from remote providers.
         /// </summary>
         /// <param name="item">The item.</param>
-        /// <param name="provider">The provider.</param>
-        /// <param name="images">The language-filtered remote image candidates for this provider.</param>
-        /// <param name="preferredLanguage">The preferred metadata language for image ordering.</param>
-        /// <param name="imageTypesToReplace">Image types with a preferred-language candidate, or an English fallback, that may safely replace known remote images.</param>
+        /// <param name="providers">The remote providers.</param>
         /// <param name="refreshOptions">The refresh options.</param>
         /// <param name="savedOptions">The saved options.</param>
+        /// <param name="preferredImageLanguage">The effective preferred image language.</param>
+        /// <param name="preferredImageCountryCode">The effective preferred image country code.</param>
         /// <param name="backdropLimit">The backdrop limit.</param>
         /// <param name="downloadedImages">The downloaded images.</param>
         /// <param name="result">The result.</param>
         /// <param name="cancellationToken">The cancellation token.</param>
         /// <returns>Task.</returns>
-        private async Task RefreshFromProvider(
+        private async Task RefreshFromProviders(
             BaseItem item,
-            IRemoteImageProvider provider,
-            IEnumerable<RemoteImageInfo> images,
-            string preferredLanguage,
-            IReadOnlySet<ImageType> imageTypesToReplace,
+            IReadOnlyList<IRemoteImageProvider> providers,
             ImageRefreshOptions refreshOptions,
             TypeOptions savedOptions,
+            string preferredImageLanguage,
+            string preferredImageCountryCode,
             int backdropLimit,
             List<ImageType> downloadedImages,
             RefreshResult result,
@@ -429,22 +431,88 @@ namespace MediaBrowser.Providers.Manager
         {
             try
             {
-                if (!item.SupportsRemoteImageDownloading)
+                if (!item.SupportsRemoteImageDownloading || providers.Count == 0)
                 {
                     return;
                 }
 
+                var supportedProviders = new List<IRemoteImageProvider>(providers.Count);
+                var supportedImages = new List<ImageType>();
+                foreach (var provider in providers)
+                {
+                    try
+                    {
+                        supportedImages.AddRange(provider.GetSupportedImages(item));
+                        supportedProviders.Add(provider);
+                    }
+                    catch (Exception ex)
+                    {
+                        result.ErrorMessage = ex.Message;
+                        result.Failures++;
+                        _logger.LogError(ex, "Error in {Provider} for {Item}", provider.Name, item.Path ?? item.Name);
+                    }
+                }
+
+                supportedImages = supportedImages.Distinct().ToList();
                 if (!refreshOptions.ReplaceAllImages &&
                     refreshOptions.ReplaceImages.Count == 0 &&
-                    !provider.GetSupportedImages(item).Any(imageTypesToReplace.Contains) &&
-                    ContainsImages(item, provider.GetSupportedImages(item).ToList(), savedOptions, backdropLimit))
+                    ContainsImages(item, supportedImages, savedOptions, backdropLimit, preferredImageLanguage))
                 {
                     return;
                 }
 
-                _logger.LogDebug("Running {Provider} for {Item}", provider.GetType().Name, item.Path ?? item.Name);
+                var providersByImage = new Dictionary<RemoteImageInfo, IRemoteImageProvider>();
+                var list = new List<RemoteImageInfo>();
+                var providerResults = await Task.WhenAll(supportedProviders.Select(async provider =>
+                {
+                    try
+                    {
+                        var images = await _providerManager.GetAvailableRemoteImages(
+                            item,
+                            new RemoteImageQuery(provider.Name)
+                            {
+                                IncludeAllLanguages = true,
+                                IncludeDisabledProviders = false,
+                                PreferredMetadataLanguage = preferredImageLanguage,
+                                PreferredMetadataCountryCode = preferredImageCountryCode,
+                            },
+                            cancellationToken).ConfigureAwait(false);
 
-                var list = images.ToList();
+                        return (Provider: provider, Images: images.ToList(), Error: (Exception?)null);
+                    }
+                    catch (OperationCanceledException ex) when (IsHttpClientTimeout(ex, cancellationToken))
+                    {
+                        return (Provider: provider, Images: new List<RemoteImageInfo>(), Error: (Exception?)ex);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        return (Provider: provider, Images: new List<RemoteImageInfo>(), Error: ex);
+                    }
+                })).ConfigureAwait(false);
+
+                foreach (var providerResult in providerResults)
+                {
+                    if (providerResult.Error is not null)
+                    {
+                        result.ErrorMessage = providerResult.Error.Message;
+                        result.Failures++;
+                        _logger.LogError(providerResult.Error, "Error in {Provider} for {Item}", providerResult.Provider.Name, item.Path ?? item.Name);
+                        continue;
+                    }
+
+                    foreach (var image in providerResult.Images)
+                    {
+                        image.ProviderName ??= providerResult.Provider.Name;
+                        providersByImage[image] = providerResult.Provider;
+                        list.Add(image);
+                    }
+                }
+
+                list = list.OrderByLanguageDescending(preferredImageLanguage).ToList();
                 int minWidth;
 
                 foreach (var imageType in _singularImages)
@@ -454,12 +522,19 @@ namespace MediaBrowser.Providers.Manager
                         continue;
                     }
 
-                    if (!item.HasImage(imageType)
-                        || ((refreshOptions.IsReplacingImage(imageType) || imageTypesToReplace.Contains(imageType))
-                            && !downloadedImages.Contains(imageType)))
+                    var currentImage = item.GetImageInfo(imageType, 0);
+                    var preferredImages = list.Where(image => image.Type == imageType).ToList();
+                    var replaceForLanguage = currentImage is not null
+                        && !currentImage.IsLocalFile
+                        && IsLanguageMismatch(currentImage.Language, preferredImageLanguage)
+                        && preferredImages.Any(image => MediaBrowser.Model.Extensions.EnumerableExtensions.IsLanguageMatch(image.Language, preferredImageLanguage)
+                            && (!MediaBrowser.Model.Extensions.EnumerableExtensions.IsLanguageMatch(currentImage.Language, preferredImageLanguage)
+                                || IsExactLanguageMatch(image.Language, preferredImageLanguage)));
+                    var replaceImage = refreshOptions.IsReplacingImage(imageType) || replaceForLanguage;
+                    if (!item.HasImage(imageType) || (replaceImage && !downloadedImages.Contains(imageType)))
                     {
                         minWidth = savedOptions.GetMinWidth(imageType);
-                        var downloaded = await DownloadImage(item, provider, result, list, minWidth, imageType, cancellationToken).ConfigureAwait(false);
+                        var downloaded = await DownloadImage(item, providersByImage, result, list, minWidth, imageType, cancellationToken).ConfigureAwait(false);
 
                         if (downloaded)
                         {
@@ -469,10 +544,18 @@ namespace MediaBrowser.Providers.Manager
                 }
 
                 minWidth = savedOptions.GetMinWidth(ImageType.Backdrop);
-                var orderedBackdrops = list
-                    .OrderByDescending(i => EnumerableExtensions.MatchesLanguage(preferredLanguage, i.Language))
-                    .ThenByDescending(i => string.IsNullOrEmpty(i.Language));
-                await DownloadMultiImages(item, ImageType.Backdrop, refreshOptions, backdropLimit, provider, result, orderedBackdrops, minWidth, imageTypesToReplace.Contains(ImageType.Backdrop), cancellationToken).ConfigureAwait(false);
+                var localizedBackdrops = list.OrderByLanguageDescending(preferredImageLanguage);
+                await DownloadMultiImages(
+                    item,
+                    ImageType.Backdrop,
+                    refreshOptions,
+                    backdropLimit,
+                    preferredImageLanguage,
+                    providersByImage,
+                    result,
+                    localizedBackdrops,
+                    minWidth,
+                    cancellationToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -482,7 +565,7 @@ namespace MediaBrowser.Providers.Manager
             {
                 result.ErrorMessage = RemoteUrlLogRedactor.Redact(ex.Message);
                 result.Failures++;
-                _logger.LogError("Error in {Provider} for {Item}: {Error}", provider.Name, item.Path ?? item.Name, RemoteUrlLogRedactor.Redact(ex.ToString()));
+                _logger.LogError(ex, "Error in remote image providers for {Item}", item.Path ?? item.Name);
             }
         }
 
@@ -493,22 +576,34 @@ namespace MediaBrowser.Providers.Manager
         /// <param name="images">The images.</param>
         /// <param name="savedOptions">The saved options.</param>
         /// <param name="backdropLimit">The backdrop limit.</param>
+        /// <param name="preferredImageLanguage">The preferred image language.</param>
         /// <returns><c>true</c> if the specified item contains images; otherwise, <c>false</c>.</returns>
-        private bool ContainsImages(BaseItem item, List<ImageType> images, TypeOptions savedOptions, int backdropLimit)
+        private bool ContainsImages(BaseItem item, List<ImageType> images, TypeOptions savedOptions, int backdropLimit, string preferredImageLanguage)
         {
             // Using .Any causes the creation of a DisplayClass aka. variable capture
             for (var i = 0; i < _singularImages.Length; i++)
             {
                 var type = _singularImages[i];
-                if (images.Contains(type) && !item.HasImage(type) && savedOptions.GetLimit(type) > 0)
+                var currentImage = item.GetImageInfo(type, 0);
+                if (images.Contains(type)
+                    && savedOptions.GetLimit(type) > 0
+                    && (currentImage is null
+                        || (!currentImage.IsLocalFile && IsLanguageMismatch(currentImage.Language, preferredImageLanguage))))
                 {
                     return false;
                 }
             }
 
-            if (images.Contains(ImageType.Backdrop) && item.GetImages(ImageType.Backdrop).Count() < backdropLimit)
+            if (images.Contains(ImageType.Backdrop))
             {
-                return false;
+                var backdrops = item.GetImages(ImageType.Backdrop).ToList();
+                if (backdrops.Count < backdropLimit
+                    || backdrops.Any(image => !string.IsNullOrWhiteSpace(image.ProviderName)
+                        && !image.IsLocalFile
+                        && IsLanguageMismatch(image.Language, preferredImageLanguage)))
+                {
+                    return false;
+                }
             }
 
             return true;
@@ -759,7 +854,7 @@ namespace MediaBrowser.Providers.Manager
 
         private async Task<bool> DownloadImage(
             BaseItem item,
-            IRemoteImageProvider provider,
+            IReadOnlyDictionary<RemoteImageInfo, IRemoteImageProvider> providers,
             RefreshResult result,
             IEnumerable<RemoteImageInfo> images,
             int minWidth,
@@ -772,7 +867,9 @@ namespace MediaBrowser.Providers.Manager
 
             if (EnableImageStub(item) && eligibleImages.Count > 0)
             {
-                SaveImageStub(item, type, provider, eligibleImages);
+                var imageIndex = item.AllowsMultipleImages(type) ? item.GetImages(type).Count() : 0;
+                SaveImageStub(item, type, eligibleImages.Select(i => i.Url), imageIndex);
+                SetImageSourceMetadata(item, type, imageIndex, eligibleImages[0], eligibleImages[0].ProviderName);
                 result.UpdateType |= ItemUpdateType.ImageUpdate;
                 return true;
             }
@@ -782,6 +879,10 @@ namespace MediaBrowser.Providers.Manager
             foreach (var image in eligibleImages)
             {
                 var url = image.Url;
+                if (!providers.TryGetValue(image, out var provider))
+                {
+                    continue;
+                }
 
                 try
                 {
@@ -805,6 +906,7 @@ namespace MediaBrowser.Providers.Manager
                     }
 
                     var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+                    var imageIndex = item.AllowsMultipleImages(type) ? item.GetImages(type).Count() : 0;
                     await using (stream.ConfigureAwait(false))
                     {
                         var mimetype = response.Content.Headers.ContentType?.MediaType;
@@ -827,8 +929,9 @@ namespace MediaBrowser.Providers.Manager
                             stream,
                             mimetype,
                             type,
-                            null,
+                            imageIndex,
                             cancellationToken).ConfigureAwait(false);
+                        SetImageSourceMetadata(item, type, imageIndex, image, provider.Name);
                     }
 
                     SetImageSource(item, type, 0, provider, image);
@@ -851,6 +954,12 @@ namespace MediaBrowser.Providers.Manager
                     _logger.LogWarning("Failed to retrieve image candidate from {Provider}; trying the next candidate: {Error}", provider.Name, RemoteUrlLogRedactor.Redact(ex.ToString()));
                     failedCandidates++;
                     lastCandidateError = RemoteUrlLogRedactor.Redact(ex.Message);
+                }
+                catch (OperationCanceledException ex) when (IsHttpClientTimeout(ex, cancellationToken))
+                {
+                    _logger.LogWarning(ex, "Timed out retrieving image candidate from {Provider}; trying the next candidate", provider.Name);
+                    failedCandidates++;
+                    lastCandidateError = $"{provider.Name} timed out";
                 }
             }
 
@@ -888,7 +997,105 @@ namespace MediaBrowser.Providers.Manager
             return false;
         }
 
-        private void SaveImageStub(BaseItem item, ImageType imageType, IRemoteImageProvider provider, IEnumerable<RemoteImageInfo> images)
+        internal static string GetPreferredImageLanguage(
+            BaseItem item,
+            LibraryOptions libraryOptions,
+            ILibraryManager? libraryManager,
+            ServerConfiguration? serverConfiguration)
+        {
+            return GetPreferredImageLanguage(item, libraryOptions, libraryManager, serverConfiguration, out _);
+        }
+
+        internal static string GetPreferredImageLanguage(
+            BaseItem item,
+            LibraryOptions libraryOptions,
+            ILibraryManager? libraryManager,
+            ServerConfiguration? serverConfiguration,
+            out string preferredCountryCode)
+        {
+            if (!string.IsNullOrWhiteSpace(serverConfiguration?.PreferredMetadataLanguage))
+            {
+                preferredCountryCode = serverConfiguration.MetadataCountryCode ?? string.Empty;
+                return NormalizeImageLanguage(serverConfiguration.PreferredMetadataLanguage, serverConfiguration.MetadataCountryCode);
+            }
+
+            var language = item.PreferredMetadataLanguage;
+            var countryCode = item.PreferredMetadataCountryCode;
+
+            foreach (var parent in item.GetParents())
+            {
+                if (string.IsNullOrWhiteSpace(language) && !string.IsNullOrWhiteSpace(parent.PreferredMetadataLanguage))
+                {
+                    language = parent.PreferredMetadataLanguage;
+                }
+
+                if (string.IsNullOrWhiteSpace(countryCode) && !string.IsNullOrWhiteSpace(parent.PreferredMetadataCountryCode))
+                {
+                    countryCode = parent.PreferredMetadataCountryCode;
+                }
+
+                if (!string.IsNullOrWhiteSpace(language) && !string.IsNullOrWhiteSpace(countryCode))
+                {
+                    break;
+                }
+            }
+
+            if ((string.IsNullOrWhiteSpace(language) || string.IsNullOrWhiteSpace(countryCode)) && libraryManager is not null)
+            {
+                foreach (var folder in libraryManager.GetCollectionFolders(item))
+                {
+                    if (string.IsNullOrWhiteSpace(language) && !string.IsNullOrWhiteSpace(folder.PreferredMetadataLanguage))
+                    {
+                        language = folder.PreferredMetadataLanguage;
+                    }
+
+                    if (string.IsNullOrWhiteSpace(countryCode) && !string.IsNullOrWhiteSpace(folder.PreferredMetadataCountryCode))
+                    {
+                        countryCode = folder.PreferredMetadataCountryCode;
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(language) && !string.IsNullOrWhiteSpace(countryCode))
+                    {
+                        break;
+                    }
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(language))
+            {
+                language = libraryOptions.PreferredMetadataLanguage;
+            }
+
+            if (string.IsNullOrWhiteSpace(countryCode))
+            {
+                countryCode = libraryOptions.MetadataCountryCode;
+            }
+
+            if (string.IsNullOrWhiteSpace(language))
+            {
+                language = serverConfiguration?.PreferredMetadataLanguage;
+            }
+
+            if (string.IsNullOrWhiteSpace(countryCode))
+            {
+                countryCode = serverConfiguration?.MetadataCountryCode;
+            }
+
+            preferredCountryCode = countryCode ?? string.Empty;
+            return NormalizeImageLanguage(language, countryCode);
+        }
+
+        private static string NormalizeImageLanguage(string? language, string? countryCode)
+        {
+            if (string.IsNullOrWhiteSpace(language))
+            {
+                return string.Empty;
+            }
+
+            return MediaBrowser.Model.Extensions.EnumerableExtensions.NormalizeLanguageTag(language, countryCode);
+        }
+
+        private void SaveImageStub(BaseItem item, ImageType imageType, IEnumerable<string> urls)
         {
             var newIndex = item.AllowsMultipleImages(imageType) ? item.GetImages(imageType).Count() : 0;
             var image = images.First();
@@ -905,13 +1112,32 @@ namespace MediaBrowser.Providers.Manager
             SetImageSource(item, imageType, newIndex, provider, image);
         }
 
-        private async Task DownloadMultiImages(BaseItem item, ImageType imageType, ImageRefreshOptions refreshOptions, int limit, IRemoteImageProvider provider, RefreshResult result, IEnumerable<RemoteImageInfo> images, int minWidth, bool replacingLocalizedImages, CancellationToken cancellationToken)
+        private async Task DownloadMultiImages(BaseItem item, ImageType imageType, ImageRefreshOptions refreshOptions, int limit, string preferredImageLanguage, IReadOnlyDictionary<RemoteImageInfo, IRemoteImageProvider> providers, RefreshResult result, IEnumerable<RemoteImageInfo> images, int minWidth, CancellationToken cancellationToken)
         {
             foreach (var image in images.Where(i => i.Type == imageType))
             {
-                if (item.GetImages(imageType).Count() >= limit)
+                var existingImages = item.GetImages(imageType).ToList();
+                var imageIndex = existingImages
+                    .Select((existing, index) => (existing, index))
+                    .Where(candidate => !string.IsNullOrWhiteSpace(candidate.existing.ProviderName)
+                        && !candidate.existing.IsLocalFile
+                        && IsLanguageMismatch(candidate.existing.Language, preferredImageLanguage)
+                        && !string.IsNullOrWhiteSpace(image.Language)
+                        && MediaBrowser.Model.Extensions.EnumerableExtensions.IsLanguageMatch(image.Language, preferredImageLanguage)
+                        && (!MediaBrowser.Model.Extensions.EnumerableExtensions.IsLanguageMatch(candidate.existing.Language, preferredImageLanguage)
+                            || IsExactLanguageMatch(image.Language, preferredImageLanguage)))
+                    .Select(candidate => candidate.index)
+                    .DefaultIfEmpty(-1)
+                    .First();
+                var replacingLanguageMismatch = imageIndex >= 0;
+                if (!replacingLanguageMismatch)
                 {
-                    break;
+                    if (existingImages.Count >= limit)
+                    {
+                        break;
+                    }
+
+                    imageIndex = existingImages.Count;
                 }
 
                 if (image.Width.HasValue && image.Width.Value < minWidth)
@@ -920,10 +1146,15 @@ namespace MediaBrowser.Providers.Manager
                 }
 
                 var url = image.Url;
+                if (!providers.TryGetValue(image, out var provider))
+                {
+                    continue;
+                }
 
                 if (EnableImageStub(item))
                 {
-                    SaveImageStub(item, imageType, provider, new[] { image });
+                    SaveImageStub(item, imageType, new[] { url }, item.AllowsMultipleImages(imageType) ? imageIndex : 0);
+                    SetImageSourceMetadata(item, imageType, imageIndex, image, provider.Name);
                     result.UpdateType |= ItemUpdateType.ImageUpdate;
                     continue;
                 }
@@ -948,7 +1179,9 @@ namespace MediaBrowser.Providers.Manager
                     }
 
                     // If there's already an image of the same file size, skip it unless doing a full refresh
-                    if (response.Content.Headers.ContentLength.HasValue && !refreshOptions.IsReplacingImage(imageType) && !replacingLocalizedImages)
+                    if (response.Content.Headers.ContentLength.HasValue
+                        && !refreshOptions.IsReplacingImage(imageType)
+                        && !replacingLanguageMismatch)
                     {
                         try
                         {
@@ -985,13 +1218,15 @@ namespace MediaBrowser.Providers.Manager
                                 HttpStatusCode.NotFound);
                         }
 
+                        imageIndex = item.AllowsMultipleImages(imageType) ? imageIndex : 0;
                         await _providerManager.SaveImage(
                             item,
                             stream,
                             mimetype,
                             imageType,
-                            null,
+                            imageIndex,
                             cancellationToken).ConfigureAwait(false);
+                        SetImageSourceMetadata(item, imageType, imageIndex, image, provider.Name);
                     }
 
                     var currentImages = item.GetImages(imageType).ToList();
@@ -1018,6 +1253,48 @@ namespace MediaBrowser.Providers.Manager
                     result.ErrorMessage = RemoteUrlLogRedactor.Redact(ex.Message);
                     result.Failures++;
                 }
+                catch (OperationCanceledException ex) when (IsHttpClientTimeout(ex, cancellationToken))
+                {
+                    _logger.LogWarning(ex, "Timed out retrieving image candidate from {Provider}; trying the next candidate", provider.Name);
+                    result.ErrorMessage = $"{provider.Name} timed out";
+                    result.Failures++;
+                }
+            }
+        }
+
+        private static bool IsHttpClientTimeout(OperationCanceledException exception, CancellationToken cancellationToken)
+            => !cancellationToken.IsCancellationRequested && exception.InnerException is TimeoutException;
+
+        private static bool IsLanguageMismatch(string? imageLanguage, string preferredImageLanguage)
+        {
+            if (string.IsNullOrWhiteSpace(imageLanguage) || string.IsNullOrWhiteSpace(preferredImageLanguage))
+            {
+                return false;
+            }
+
+            if (!MediaBrowser.Model.Extensions.EnumerableExtensions.IsLanguageMatch(imageLanguage, preferredImageLanguage))
+            {
+                return true;
+            }
+
+            return imageLanguage.Contains("-", StringComparison.Ordinal)
+                && preferredImageLanguage.Contains("-", StringComparison.Ordinal)
+                && !IsExactLanguageMatch(imageLanguage, preferredImageLanguage);
+        }
+
+        private static bool IsExactLanguageMatch(string? imageLanguage, string preferredImageLanguage)
+            => string.Equals(
+                MediaBrowser.Model.Extensions.EnumerableExtensions.NormalizeLanguageTag(imageLanguage, null),
+                MediaBrowser.Model.Extensions.EnumerableExtensions.NormalizeLanguageTag(preferredImageLanguage, null),
+                StringComparison.OrdinalIgnoreCase);
+
+        private static void SetImageSourceMetadata(BaseItem item, ImageType imageType, int imageIndex, RemoteImageInfo image, string providerName)
+        {
+            var imageInfo = item.GetImageInfo(imageType, imageIndex);
+            if (imageInfo is not null)
+            {
+                imageInfo.ProviderName = string.IsNullOrWhiteSpace(image.ProviderName) ? providerName : image.ProviderName;
+                imageInfo.Language = image.Language?.ToLowerInvariant();
             }
         }
 

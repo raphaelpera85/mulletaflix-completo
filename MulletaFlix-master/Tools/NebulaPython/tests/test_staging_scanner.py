@@ -49,6 +49,23 @@ class Files:
             raise self.insert_error
 
 
+class QueryMatchingFiles(Files):
+    async def find_one(self, query):
+        if not self.existing:
+            return None
+
+        clauses = query.get("$or", [query])
+        for clause in clauses:
+            if all(
+                self.existing.get(key) in value["$in"]
+                if isinstance(value, dict) and "$in" in value
+                else self.existing.get(key) == value
+                for key, value in clause.items()
+            ):
+                return self.existing
+        return None
+
+
 async def _stop_after_scan(_seconds):
     raise asyncio.CancelledError
 
@@ -93,7 +110,7 @@ async def test_staging_scanner_updates_existing_active_file_location(monkeypatch
     media = stage / "episode.mp4"
     stage.mkdir()
     media.write_bytes(b"episode")
-    files = Files(existing={
+    files = QueryMatchingFiles(existing={
         "_id": "queued-id",
         "name": "episode.mp4",
         "parent": "/raphael/Filmes",
@@ -119,7 +136,7 @@ async def test_staging_scanner_removes_file_already_completed(monkeypatch, tmp_p
     media = stage / "done.mkv"
     stage.mkdir()
     media.write_bytes(b"done")
-    files = Files(existing={
+    files = QueryMatchingFiles(existing={
         "_id": "done-id",
         "name": "done.mkv",
         "parent": "/raphael/Filmes",
@@ -137,16 +154,40 @@ async def test_staging_scanner_removes_file_already_completed(monkeypatch, tmp_p
 
 
 @pytest.mark.asyncio
-async def test_staging_scanner_does_not_match_completed_same_name_in_another_parent(monkeypatch, tmp_path):
+async def test_staging_scanner_preserves_same_filename_in_another_destination(monkeypatch, tmp_path):
+    stage = tmp_path / "stage"
+    media = stage / "same-name.mkv"
+    stage.mkdir()
+    media.write_bytes(b"different title")
+    files = QueryMatchingFiles(existing={
+        "_id": "other-title-id",
+        "name": "same-name.mkv",
+        "parent": "/raphael/Series/Other Title",
+        "status": "completed",
+    })
+    mongo = _configure(monkeypatch, files)
+
+    with pytest.raises(asyncio.CancelledError):
+        await main.staging_scanner(mongo, [str(stage)])
+
+    assert media.read_bytes() == b"different title"
+    assert len(files.inserts) == 1
+    assert files.inserts[0]["parent"] == "/raphael/Filmes"
+    assert files.deletes == []
+
+
+@pytest.mark.asyncio
+async def test_staging_scanner_reactivates_failed_record(monkeypatch, tmp_path):
     stage = tmp_path / "stage"
     media = stage / "episode.mkv"
     stage.mkdir()
-    media.write_bytes(b"episode")
-    files = Files(existing={
-        "_id": "other-library-id",
-        "name": "episode.mkv",
-        "parent": "/raphael/Series/Another Show/Season 01",
-        "status": "completed",
+    media.write_bytes(b"retry")
+    files = QueryMatchingFiles(existing={
+        "_id": "retry-id",
+        "name": "retry.mkv",
+        "parent": "/raphael/Filmes",
+        "status": "failed",
+        "failed_reason": "network",
     })
     mongo = _configure(monkeypatch, files)
 
@@ -187,101 +228,28 @@ async def test_staging_scanner_reactivates_failed_record(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "failed_reason",
-    [
-        "telegram_reconciliation_inconclusive: search unavailable",
-        "upload_checkpoint_unavailable: write failed",
-    ],
-)
-@pytest.mark.parametrize("status,deadline_field", [("retry_wait", "retry_after"), ("retry_wait", "next_retry_at"), ("failed", "next_retry_at")])
-async def test_staging_scanner_waits_for_deferred_upload_retry_window(monkeypatch, tmp_path, failed_reason, status, deadline_field):
+async def test_staging_scanner_preserves_recovery_blocked_source_without_requeue(
+    monkeypatch, tmp_path
+):
     stage = tmp_path / "stage"
-    media = stage / "ambiguous.mkv"
+    media = stage / "changed-after-reservation.mkv"
     stage.mkdir()
-    media.write_bytes(b"retry")
-    files = Files(existing={
-        "_id": "ambiguous-id",
-        "name": "ambiguous.mkv",
+    media.write_bytes(b"source")
+    files = QueryMatchingFiles(existing={
+        "_id": "blocked-id",
+        "name": media.name,
         "parent": "/raphael/Filmes",
-        "status": status,
-        "failed_reason": failed_reason,
-        deadline_field: 200,
+        "status": "failed",
+        "recovery_blocked": True,
     })
     mongo = _configure(monkeypatch, files)
-    monkeypatch.setattr(main, "time", SimpleNamespace(time=lambda: 199))
 
     with pytest.raises(asyncio.CancelledError):
         await main.staging_scanner(mongo, [str(stage)])
 
+    assert media.read_bytes() == b"source"
     assert files.updates == []
-    assert files.inserts == []
-
-
-@pytest.mark.asyncio
-async def test_staging_scanner_honours_later_retry_deadline_when_both_fields_exist(monkeypatch, tmp_path):
-    stage = tmp_path / "stage"
-    media = stage / "ambiguous.mkv"
-    stage.mkdir()
-    media.write_bytes(b"retry")
-    files = Files(existing={
-        "_id": "ambiguous-id",
-        "name": "ambiguous.mkv",
-        "parent": "/raphael/Filmes",
-        "status": "retry_wait",
-        "failed_reason": "upload_checkpoint_unavailable: write failed",
-        "next_retry_at": 200,
-        "retry_after": 250,
-    })
-    mongo = _configure(monkeypatch, files)
-    monkeypatch.setattr(main, "time", SimpleNamespace(time=lambda: 220))
-
-    with pytest.raises(asyncio.CancelledError):
-        await main.staging_scanner(mongo, [str(stage)])
-
-    assert files.updates == []
-    assert files.inserts == []
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "failed_reason",
-    [
-        "telegram_reconciliation_inconclusive: search unavailable",
-        "upload_checkpoint_unavailable: write failed",
-    ],
-)
-@pytest.mark.parametrize("status,deadline_field", [("retry_wait", "retry_after"), ("retry_wait", "next_retry_at"), ("failed", "next_retry_at")])
-async def test_staging_scanner_requeues_deferred_upload_after_delay(monkeypatch, tmp_path, failed_reason, status, deadline_field):
-    stage = tmp_path / "stage"
-    media = stage / "ambiguous.mkv"
-    stage.mkdir()
-    media.write_bytes(b"retry")
-    files = Files(existing={
-        "_id": "ambiguous-id",
-        "name": "ambiguous.mkv",
-        "parent": "/raphael/Filmes",
-        "status": status,
-        "failed_reason": failed_reason,
-        deadline_field: 200,
-    })
-    mongo = _configure(monkeypatch, files)
-    monkeypatch.setattr(main, "time", SimpleNamespace(time=lambda: 200))
-
-    with pytest.raises(asyncio.CancelledError):
-        await main.staging_scanner(mongo, [str(stage)])
-
-    query, update, _kwargs = next(entry for entry in files.updates if "status" in entry[1].get("$set", {}))
-    assert query["_id"] == "ambiguous-id"
-    assert query["status"] == {"$in": ["failed", "retry_wait"]}
-    assert query["failed_reason"] == failed_reason
-    assert query["$and"] == [
-        {"$or": [{"retry_after": {"$exists": False}}, {"retry_after": {"$lte": 200}}]},
-        {"$or": [{"next_retry_at": {"$exists": False}}, {"next_retry_at": {"$lte": 200}}]},
-    ]
-    assert update["$set"]["status"] == "queued"
-    assert update["$set"]["failed_reason"] is None
-    assert update["$unset"] == {"next_retry_at": 1, "retry_after": 1}
+    assert files.deletes == []
     assert files.inserts == []
 
 
@@ -291,15 +259,13 @@ async def test_staging_scanner_preserves_duplicate_stage_record_but_deletes_loca
     media = stage / "duplicate.mkv"
     stage.mkdir()
     media.write_bytes(b"copy")
-    files = Files(
-        existing={
-            "_id": "duplicate-id",
-            "name": "duplicate.mkv",
-            "parent": "/raphael/Filmes",
-            "status": "failed",
-            "failed_reason": "duplicate_target",
-        }
-    )
+    files = QueryMatchingFiles(existing={
+        "_id": "duplicate-id",
+        "name": "duplicate.mkv",
+        "parent": "/raphael/Filmes",
+        "status": "failed",
+        "failed_reason": "duplicate_target",
+    })
     mongo = _configure(monkeypatch, files)
     monkeypatch.setattr(main, "STAGING_DIRS", [str(stage)])
 

@@ -11,6 +11,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using MulletaFlix.Database.Implementations;
 using MulletaFlix.Database.Implementations.Entities;
+using MySqlConnector;
 
 namespace MulletaFlix.Server.Implementations.Item;
 
@@ -19,6 +20,7 @@ namespace MulletaFlix.Server.Implementations.Item;
 /// </summary>
 public class ChapterRepository : IChapterRepository
 {
+    private const int MaxSaveAttempts = 3;
     private readonly IDbContextFactory<MulletaFlixDbContext> _dbProvider;
     private readonly IImageProcessor _imageProcessor;
     private readonly ILogger<ChapterRepository> _logger;
@@ -38,8 +40,11 @@ public class ChapterRepository : IChapterRepository
     /// </summary>
     /// <param name="dbProvider">The EFCore provider.</param>
     /// <param name="imageProcessor">The Image Processor.</param>
-    /// <param name="logger">A logger.</param>
-    public ChapterRepository(IDbContextFactory<MulletaFlixDbContext> dbProvider, IImageProcessor imageProcessor, ILogger<ChapterRepository> logger)
+    /// <param name="logger">The logger.</param>
+    public ChapterRepository(
+        IDbContextFactory<MulletaFlixDbContext> dbProvider,
+        IImageProcessor imageProcessor,
+        ILogger<ChapterRepository> logger)
     {
         _dbProvider = dbProvider;
         _imageProcessor = imageProcessor;
@@ -93,17 +98,23 @@ public class ChapterRepository : IChapterRepository
                 context.Chapters.Where(e => e.ItemId.Equals(itemId)).ExecuteDelete();
                 for (var i = 0; i < chapters.Count; i++)
                 {
-                    context.Chapters.Add(Map(chapters[i], i, itemId));
+                    var chapter = chapters[i];
+                    context.Chapters.Add(Map(chapter, i, itemId));
                 }
 
+                // Keep this sync path synchronous; replay the complete transaction on transient locks.
                 context.SaveChanges();
                 transaction.Commit();
                 return;
             }
-            catch (Exception ex) when (attempt < 3 && ItemPersistenceService.IsTransientMariaDbLockFailure(ex))
+            catch (Exception exception) when (attempt < MaxSaveAttempts && IsTransientLockFailure(exception))
             {
-                _logger.LogWarning(ex, "Retrying chapter replacement for item {ItemId} after MariaDB lock failure (attempt {Attempt}/3)", itemId, attempt + 1);
-                Thread.Sleep(attempt * 150);
+                _logger.LogWarning(
+                    exception,
+                    "Transient MariaDB lock failure while saving chapters for item {ItemId}; retrying attempt {Attempt}",
+                    itemId,
+                    attempt + 1);
+                Thread.Sleep(TimeSpan.FromMilliseconds(attempt * 150));
             }
         }
     }
@@ -113,7 +124,6 @@ public class ChapterRepository : IChapterRepository
     {
         for (var attempt = 1; ; attempt++)
         {
-            cancellationToken.ThrowIfCancellationRequested();
             try
             {
                 var context = await _dbProvider.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
@@ -123,7 +133,8 @@ public class ChapterRepository : IChapterRepository
                     await context.Chapters.Where(e => e.ItemId.Equals(itemId)).ExecuteDeleteAsync(cancellationToken).ConfigureAwait(false);
                     for (var i = 0; i < chapters.Count; i++)
                     {
-                        context.Chapters.Add(Map(chapters[i], i, itemId));
+                        var chapter = chapters[i];
+                        context.Chapters.Add(Map(chapter, i, itemId));
                     }
 
                     await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
@@ -132,12 +143,29 @@ public class ChapterRepository : IChapterRepository
 
                 return;
             }
-            catch (Exception ex) when (attempt < 3 && ItemPersistenceService.IsTransientMariaDbLockFailure(ex))
+            catch (Exception exception) when (attempt < MaxSaveAttempts && IsTransientLockFailure(exception))
             {
-                _logger.LogWarning(ex, "Retrying chapter replacement for item {ItemId} after MariaDB lock failure (attempt {Attempt}/3)", itemId, attempt + 1);
+                _logger.LogWarning(
+                    exception,
+                    "Transient MariaDB lock failure while saving chapters for item {ItemId}; retrying attempt {Attempt}",
+                    itemId,
+                    attempt + 1);
                 await Task.Delay(TimeSpan.FromMilliseconds(attempt * 150), cancellationToken).ConfigureAwait(false);
             }
         }
+    }
+
+    private static bool IsTransientLockFailure(Exception exception)
+    {
+        for (Exception? current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is MySqlException mySqlException && mySqlException.Number is 1205 or 1213)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <inheritdoc />

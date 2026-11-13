@@ -115,6 +115,11 @@ public sealed partial class BaseItemRepository
         }
 
         var limit = filter.Limit;
+        if (limit.HasValue && limit.Value <= 0)
+        {
+            return [];
+        }
+
         using var context = _dbProvider.CreateDbContext();
 
         var baseQuery = PrepareItemQuery(context, filter);

@@ -3,6 +3,7 @@ using System.Security.Claims;
 using System.Threading;
 using System.Threading.Tasks;
 using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Session;
 using MediaBrowser.Model.Dto;
@@ -267,28 +268,30 @@ public class SessionControllerAuthorizationTests
     }
 
     [Fact]
-    public async Task ReportViewing_AwaitsAsyncSessionManagerUpdate()
+    public async Task ReportViewing_AwaitsSessionManagerUpdate()
     {
         var user = CreateUser();
         var itemId = Guid.NewGuid();
-        var updateFinished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var sessionManager = new Mock<ISessionManager>();
         var userManager = new Mock<IUserManager>();
         var libraryManager = new Mock<ILibraryManager>();
         userManager.Setup(manager => manager.GetUserById(user.Id)).Returns(user);
         sessionManager.Setup(manager => manager.GetSessions(user.Id, string.Empty, null, null, false))
             .Returns([new SessionInfoDto { Id = "request-session" }]);
-        sessionManager.Setup(manager => manager.ReportNowViewingItemAsync("request-session", itemId.ToString("N")))
-            .Returns(updateFinished.Task);
         libraryManager.Setup(manager => manager.GetItemById<BaseItem>(itemId, user))
-            .Returns(new Folder { Id = itemId });
+            .Returns(new Movie { Id = itemId });
+        var allowUpdateToFinish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        sessionManager.Setup(manager => manager.ReportNowViewingItemAsync("request-session", itemId.ToString("N")))
+            .Returns(allowUpdateToFinish.Task);
         var controller = CreateController(sessionManager.Object, userManager.Object, user.Id, libraryManager.Object);
 
-        var reportTask = controller.ReportViewing("request-session", itemId.ToString("N"));
+        var resultTask = controller.ReportViewing("request-session", itemId.ToString("N"));
 
-        Assert.False(reportTask.IsCompleted);
-        updateFinished.SetResult();
-        Assert.IsType<NoContentResult>(await reportTask);
+        Assert.False(resultTask.IsCompleted);
+        allowUpdateToFinish.SetResult();
+        var result = await resultTask;
+        Assert.IsType<NoContentResult>(result);
+        sessionManager.Verify(manager => manager.ReportNowViewingItemAsync("request-session", itemId.ToString("N")), Times.Once);
     }
 
     private static SessionController CreateController(

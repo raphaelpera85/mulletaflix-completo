@@ -19,7 +19,7 @@ namespace MediaBrowser.Providers.Plugins.Tmdb.Movies
     /// <summary>
     /// Movie image provider powered by TMDb.
     /// </summary>
-    public class TmdbMovieImageProvider : IRemoteImageProvider, IHasOrder
+    public class TmdbMovieImageProvider : ILanguageAwareRemoteImageProvider, IHasOrder
     {
         private readonly IHttpClientFactory _httpClientFactory;
         private readonly TmdbClientManager _tmdbClientManager;
@@ -57,10 +57,22 @@ namespace MediaBrowser.Providers.Plugins.Tmdb.Movies
         ];
 
         /// <inheritdoc />
-        public async Task<IEnumerable<RemoteImageInfo>> GetImages(BaseItem item, CancellationToken cancellationToken)
+        public Task<IEnumerable<RemoteImageInfo>> GetImages(BaseItem item, CancellationToken cancellationToken)
         {
-            var language = item.GetPreferredMetadataLanguage();
-            var countryCode = item.GetPreferredMetadataCountryCode();
+            return GetImages(item, item.GetPreferredMetadataLanguage(), item.GetPreferredMetadataCountryCode(), cancellationToken);
+        }
+
+        /// <inheritdoc />
+        public async Task<IEnumerable<RemoteImageInfo>> GetImages(BaseItem item, string metadataLanguage, string metadataCountryCode, CancellationToken cancellationToken)
+        {
+            return await GetImages(item, metadataLanguage, metadataCountryCode, false, cancellationToken).ConfigureAwait(false);
+        }
+
+        /// <inheritdoc />
+        public async Task<IEnumerable<RemoteImageInfo>> GetImages(BaseItem item, string metadataLanguage, string metadataCountryCode, bool includeAllLanguages, CancellationToken cancellationToken)
+        {
+            var language = TmdbUtils.GetImageQueryLanguage(metadataLanguage, includeAllLanguages);
+            var countryCode = metadataCountryCode;
 
             var movieTmdbId = 0;
             _ = int.TryParse(
@@ -140,7 +152,14 @@ namespace MediaBrowser.Providers.Plugins.Tmdb.Movies
                 return [];
             }
 
-            var movie = await _tmdbClientManager.GetMovieImagesAsync(movieTmdbId, language, countryCode, cancellationToken).ConfigureAwait(false);
+            var movie = await _tmdbClientManager
+                .GetMovieAsync(
+                    movieTmdbId,
+                    language,
+                    TmdbUtils.GetImageLanguagesParam(language, countryCode, includeAllLanguages),
+                    countryCode,
+                    cancellationToken)
+                .ConfigureAwait(false);
 
             if (movie is null)
             {
@@ -154,17 +173,17 @@ namespace MediaBrowser.Providers.Plugins.Tmdb.Movies
 
             if (posters is not null)
             {
-                remoteImages.AddRange(_tmdbClientManager.ConvertPostersToRemoteImageInfo(posters, language));
+                remoteImages.AddRange(_tmdbClientManager.ConvertPostersToRemoteImageInfo(posters, metadataLanguage));
             }
 
             if (backdrops is not null)
             {
-                remoteImages.AddRange(_tmdbClientManager.ConvertBackdropsToRemoteImageInfo(backdrops, language));
+                remoteImages.AddRange(_tmdbClientManager.ConvertBackdropsToRemoteImageInfo(backdrops, metadataLanguage));
             }
 
             if (logos is not null)
             {
-                remoteImages.AddRange(_tmdbClientManager.ConvertLogosToRemoteImageInfo(logos, language));
+                remoteImages.AddRange(_tmdbClientManager.ConvertLogosToRemoteImageInfo(logos, metadataLanguage));
             }
 
             return remoteImages;

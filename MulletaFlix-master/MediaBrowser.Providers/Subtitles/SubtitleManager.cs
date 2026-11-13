@@ -200,24 +200,18 @@ namespace MediaBrowser.Providers.Subtitles
                 var stream = response.Stream;
                 await using (stream.ConfigureAwait(false))
                 {
+                    if (!IsSafeSubtitleLanguage(response.Language))
+                    {
+                        throw new ArgumentException("Language contains invalid characters.", nameof(response));
+                    }
+
                     await stream.CopyToAsync(memoryStream).ConfigureAwait(false);
                     memoryStream.Position = 0;
                 }
 
                 var savePaths = new List<string>();
-                var language = response.Language?.ToLowerInvariant() ?? string.Empty;
-                if (!string.IsNullOrEmpty(language) && language.AsSpan().IndexOfAny(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) >= 0)
-                {
-                    throw new ArgumentException("Language contains invalid characters.");
-                }
-
-                var baseFileName = Path.GetFileNameWithoutExtension(video.Path);
-                if (string.IsNullOrEmpty(baseFileName))
-                {
-                    baseFileName = video.Id.ToString("N", CultureInfo.InvariantCulture);
-                }
-
-                var saveFileName = string.IsNullOrEmpty(language) ? baseFileName : baseFileName + "." + language;
+                var language = response.Language.ToLowerInvariant();
+                var saveFileName = Path.GetFileNameWithoutExtension(video.Path) + "." + language;
 
                 if (response.IsForced)
                 {
@@ -242,6 +236,27 @@ namespace MediaBrowser.Providers.Subtitles
 
                 await TrySaveToFiles(memoryStream, savePaths, video, response.Format.ToLowerInvariant()).ConfigureAwait(false);
             }
+        }
+
+        internal static bool IsSafeSubtitleLanguage(string? language)
+        {
+            if (string.IsNullOrEmpty(language))
+            {
+                return false;
+            }
+
+            foreach (var character in language)
+            {
+                if (!((character >= 'a' && character <= 'z')
+                    || (character >= 'A' && character <= 'Z')
+                    || (character >= '0' && character <= '9')
+                    || character is '-' or '_'))
+                {
+                    return false;
+                }
+            }
+
+            return true;
         }
 
         private async Task TrySaveToFiles(Stream stream, List<string> savePaths, Video video, string extension)

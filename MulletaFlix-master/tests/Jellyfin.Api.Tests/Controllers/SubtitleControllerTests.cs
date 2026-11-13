@@ -183,6 +183,59 @@ public sealed class SubtitleControllerTests
             ControllerContext = new ControllerContext { HttpContext = httpContext }
         };
 
-        return (controller, libraryManager, subtitleManager);
+        // Call once to discover the ETag
+        var controller1 = CreateController(configManager: configManager.Object, fileSystem: fileSystem.Object);
+        controller1.GetFallbackFontList();
+        var etag = controller1.Response.Headers.ETag.ToString();
+        Assert.False(string.IsNullOrEmpty(etag));
+
+        // Call second time with If-None-Match header
+        var controller2 = CreateController(configManager: configManager.Object, fileSystem: fileSystem.Object);
+        controller2.Request.Headers.IfNoneMatch = $"\"older-tag\", W/{etag}";
+
+        var result2 = controller2.GetFallbackFontList();
+
+        var statusCodeResult = Assert.IsType<StatusCodeResult>(result2.Result);
+        Assert.Equal(StatusCodes.Status304NotModified, statusCodeResult.StatusCode);
+        Assert.Equal("public, max-age=300", controller2.Response.Headers.CacheControl.ToString());
+    }
+
+    private static SubtitleController CreateController(
+        ILibraryManager? libraryManager = null,
+        IServerConfigurationManager? configManager = null,
+        IFileSystem? fileSystem = null,
+        ISubtitleManager? subtitleManager = null)
+    {
+        return new SubtitleController(
+            configManager ?? Mock.Of<IServerConfigurationManager>(),
+            libraryManager ?? Mock.Of<ILibraryManager>(),
+            subtitleManager ?? Mock.Of<ISubtitleManager>(),
+            Mock.Of<ISubtitleEncoder>(),
+            Mock.Of<IMediaSourceManager>(),
+            Mock.Of<IProviderManager>(),
+            fileSystem ?? Mock.Of<IFileSystem>(),
+            Mock.Of<ILogger<SubtitleController>>())
+        {
+            ControllerContext = new ControllerContext
+            {
+                HttpContext = new DefaultHttpContext
+                {
+                    User = new ClaimsPrincipal(
+                        new ClaimsIdentity(
+                            new[]
+                            {
+                                new Claim(InternalClaimTypes.UserId, Guid.NewGuid().ToString("N"))
+                            },
+                            "test"))
+                }
+            }
+        };
+    }
+
+    private static void AssertMethodHasAuthorize(string methodName)
+    {
+        var method = typeof(SubtitleController).GetMethod(methodName, BindingFlags.Instance | BindingFlags.Public);
+        Assert.NotNull(method);
+        Assert.Contains(method!.GetCustomAttributes<AuthorizeAttribute>(inherit: true), _ => true);
     }
 }

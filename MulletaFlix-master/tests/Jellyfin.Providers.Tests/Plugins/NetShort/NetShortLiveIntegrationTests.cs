@@ -15,8 +15,8 @@ namespace Jellyfin.Providers.Tests.Plugins.NetShort
     /// Live verification against the real NetShort API.
     /// </summary>
     /// <remarks>
-    /// Live requests require <c>MULLETAFLIX_RUN_LIVE_PROVIDER_TESTS=1</c> and must never gate a build.
-    /// Run this category on demand with <c>dotnet test --filter "Category=ExternalLive"</c>.
+    /// Tests are skipped by default and reach the public internet only when the explicit live-provider
+    /// environment switch is set.
     /// It exists because a captured payload cannot prove that the encryption still matches what the
     /// site does today — and encryption is the one thing about this provider that can break silently
     /// into an HTTP 500 on every call.
@@ -32,7 +32,7 @@ namespace Jellyfin.Providers.Tests.Plugins.NetShort
         [Fact]
         public async Task Search_FindsTheSeriesForItsOwnTitleThroughTheEncryptedApi()
         {
-            ProviderLiveTestEnvironment.SkipUnlessEnabled();
+            LiveProviderIntegrationTestEnvironment.SkipUnlessEnabled();
             using var client = CreateClient();
 
             var matches = await client.SearchAsync("perdões", 12, CancellationToken.None);
@@ -49,7 +49,7 @@ namespace Jellyfin.Providers.Tests.Plugins.NetShort
         [Fact]
         public async Task GetSeries_ReturnsTheWholeSeriesWithItsRealEpisodeList()
         {
-            ProviderLiveTestEnvironment.SkipUnlessEnabled();
+            LiveProviderIntegrationTestEnvironment.SkipUnlessEnabled();
             using var client = CreateClient();
 
             var series = await client.GetSeriesAsync(SeriesId, CancellationToken.None);
@@ -73,7 +73,7 @@ namespace Jellyfin.Providers.Tests.Plugins.NetShort
         [Fact]
         public async Task GetSeries_ResolvesAPastedUrlAndFallsBackToTheRenderedPage()
         {
-            ProviderLiveTestEnvironment.SkipUnlessEnabled();
+            LiveProviderIntegrationTestEnvironment.SkipUnlessEnabled();
             using var client = CreateClient();
 
             // Ids are the only route that works for the fallback, and this is the URL shape a user
@@ -92,7 +92,7 @@ namespace Jellyfin.Providers.Tests.Plugins.NetShort
         [Fact]
         public async Task MatchByTitle_IdentifiesTheSeriesFromTheTitleMulletaFlixStores()
         {
-            ProviderLiveTestEnvironment.SkipUnlessEnabled();
+            LiveProviderIntegrationTestEnvironment.SkipUnlessEnabled();
             using var client = CreateClient();
 
             var match = await client.MatchByTitleAsync("Além do 99 Perdões", 0.92, CancellationToken.None);

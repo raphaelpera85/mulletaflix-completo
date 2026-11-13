@@ -388,9 +388,9 @@ public static class BaseItemMapper
             DateModified = e.DateModified ?? DateTime.SpecifyKind(DateTime.MinValue, DateTimeKind.Utc),
             Height = e.Height,
             Width = e.Width,
-            Type = (ImageType)e.ImageType,
             ProviderName = e.ProviderName,
-            Language = e.Language
+            Language = e.Language,
+            Type = (ImageType)e.ImageType
         };
     }
 
@@ -411,6 +411,8 @@ public static class BaseItemMapper
             DateModified = e.DateModified,
             Height = e.Height,
             Width = e.Width,
+            ProviderName = e.ProviderName,
+            Language = e.Language,
             ImageType = (ImageInfoImageType)e.Type,
             ProviderName = e.ProviderName,
             Language = e.Language,

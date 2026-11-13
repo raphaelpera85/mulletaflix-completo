@@ -404,6 +404,56 @@ public sealed class BackupRestoreDirectoryTests
     }
 
     [Fact]
+    public void ValidateLinuxAclBytes_AllowsServiceAndRootWritesButRejectsAnotherNamedUser()
+    {
+        static byte[] CreateAcl(params (ushort Tag, ushort Permissions, uint Id)[] entries)
+        {
+            var acl = new byte[sizeof(uint) + (entries.Length * 8)];
+            BinaryPrimitives.WriteUInt32LittleEndian(acl, 2);
+            for (var index = 0; index < entries.Length; index++)
+            {
+                var offset = sizeof(uint) + (index * 8);
+                BinaryPrimitives.WriteUInt16LittleEndian(acl.AsSpan(offset), entries[index].Tag);
+                BinaryPrimitives.WriteUInt16LittleEndian(acl.AsSpan(offset + 2), entries[index].Permissions);
+                BinaryPrimitives.WriteUInt32LittleEndian(acl.AsSpan(offset + 4), entries[index].Id);
+            }
+
+            return acl;
+        }
+
+        static void Validate(byte[] acl, uint effectiveUserId)
+        {
+            var buffer = Marshal.AllocHGlobal(acl.Length);
+            try
+            {
+                Marshal.Copy(acl, 0, buffer, acl.Length);
+                BackupRestoreAclValidator.ValidateLinuxAclBytes(buffer, acl.Length, "system.posix_acl_access", effectiveUserId);
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(buffer);
+            }
+        }
+
+        var trustedAcl = CreateAcl(
+            (0x0001, 7, uint.MaxValue), // user::rwx
+            (0x0002, 7, 1000), // user:<service>:rwx
+            (0x0002, 7, 0), // user:root:rwx
+            (0x0004, 5, uint.MaxValue), // group::r-x
+            (0x0010, 7, uint.MaxValue), // mask::rwx
+            (0x0020, 5, uint.MaxValue)); // other::r-x
+        Validate(trustedAcl, effectiveUserId: 1000);
+
+        var untrustedAcl = CreateAcl(
+            (0x0001, 7, uint.MaxValue), // user::rwx
+            (0x0002, 7, 1001), // user:<untrusted>:rwx
+            (0x0004, 5, uint.MaxValue), // group::r-x
+            (0x0010, 7, uint.MaxValue), // mask::rwx
+            (0x0020, 5, uint.MaxValue)); // other::r-x
+        Assert.Throws<UnauthorizedAccessException>(() => Validate(untrustedAcl, effectiveUserId: 1000));
+    }
+
+    [Fact]
     public void ValidateTrustedWriteBoundary_RejectsOtherWriteInLinuxDefaultAcl()
     {
         Assert.SkipWhen(!OperatingSystem.IsLinux(), "POSIX default ACL validation requires Linux.");
@@ -825,6 +875,24 @@ public sealed class BackupRestoreDirectoryTests
 
         Assert.False(File.Exists(Path.Combine(temporary.Path, "source.bin")));
         Assert.Equal("source", File.ReadAllText(Path.Combine(temporary.Path, "destination.bin")));
+    }
+
+    [Fact]
+    public void Rename_WithReplaceFailurePreservesSourceAndDestination()
+    {
+        Assert.SkipWhen(!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux(), "Safe rename is supported only on Windows and Linux.");
+
+        using var temporary = new TemporaryDirectory();
+        File.WriteAllText(Path.Combine(temporary.Path, "source.bin"), "source");
+        var destinationPath = Path.Combine(temporary.Path, "destination");
+        Directory.CreateDirectory(destinationPath);
+        File.WriteAllText(Path.Combine(destinationPath, "sentinel.bin"), "destination");
+        using var root = BackupRestoreDirectory.OpenRoot(temporary.Path);
+
+        Assert.ThrowsAny<IOException>(() => root.Rename("source.bin", root, "destination", replaceExisting: true));
+
+        Assert.Equal("source", File.ReadAllText(Path.Combine(temporary.Path, "source.bin")));
+        Assert.Equal("destination", File.ReadAllText(Path.Combine(destinationPath, "sentinel.bin")));
     }
 
     [Fact]

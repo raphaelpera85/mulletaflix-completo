@@ -3,12 +3,9 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net.Sockets;
-using System.Threading;
-using System.Threading.Tasks;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Movies;
-using MediaBrowser.Controller.Persistence;
 using MediaBrowser.Model.Entities;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -25,410 +22,232 @@ namespace Jellyfin.Server.Implementations.Tests.Item;
 public class ItemPersistenceServiceTests
 {
     [Fact]
-    public void GetDeleteItemPersistenceLockIndices_IncludesPlaceholderAndOrdersDistinctStripes()
+    public void SaveItems_EmptyBatchDoesNotCreateDatabaseContext()
     {
-        var itemIds = new[] { Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid() };
-        var expected = itemIds
-            .Append(BaseItemRepository.PlaceholderId)
-            .Select(id => id.GetHashCode() & 15)
-            .Distinct()
-            .Order()
-            .ToArray();
-
-        Assert.Equal(expected, ItemPersistenceService.GetDeleteItemPersistenceLockIndices(itemIds));
-    }
-
-    [Fact]
-    public void GetItemPersistenceLockIndices_IncludesItemParentAndOwnerStripesInOrder()
-    {
-        var itemId = Guid.NewGuid();
-        var parentId = Guid.NewGuid();
-        var ownerId = Guid.NewGuid();
-        var items = new[]
-        {
-            new Movie { Id = itemId, ParentId = parentId, OwnerId = ownerId },
-            new Movie { Id = parentId },
-        };
-
-        var result = ItemPersistenceService.GetItemPersistenceLockIndices(items);
-
-        var expected = new[] { itemId, parentId, ownerId }
-            .Select(id => id.GetHashCode() & 15)
-            .Distinct()
-            .Order()
-            .ToArray();
-        Assert.Equal(expected, result);
-    }
-
-    [Fact]
-    public void GetMissingItemPersistenceLockIndices_ReturnsOnlyNewStripesInOrder()
-    {
-        var heldItemId = Guid.NewGuid();
-        var missingItemId = Guid.NewGuid();
-        while (ItemPersistenceService.GetItemPersistenceLock(heldItemId)
-            == ItemPersistenceService.GetItemPersistenceLock(missingItemId))
-        {
-            missingItemId = Guid.NewGuid();
-        }
-
-        var heldLockIndices = new HashSet<int> { heldItemId.GetHashCode() & 15 };
-        var missingLockIndex = missingItemId.GetHashCode() & 15;
-
-        var result = ItemPersistenceService.GetMissingItemPersistenceLockIndices(
-            [missingItemId, heldItemId, missingItemId],
-            heldLockIndices);
-
-        Assert.Equal(new[] { missingLockIndex }, result);
-    }
-
-    [Fact]
-    public async Task SaveImagesAsync_WaitsForSameItemPersistenceLockBeforeOpeningDatabaseContext()
-    {
-        var itemId = Guid.NewGuid();
-        var itemLock = ItemPersistenceService.GetItemPersistenceLock(itemId);
-        var dbFactory = new Mock<IDbContextFactory<MulletaFlixDbContext>>();
-        dbFactory
-            .Setup(factory => factory.CreateDbContextAsync(It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new InvalidOperationException("Database context requested"));
-        var service = new ItemPersistenceService(
-            dbFactory.Object,
-            Mock.Of<IServerApplicationHost>(),
-            NullLogger<ItemPersistenceService>.Instance);
-        var item = new Movie { Id = itemId };
-
-        await itemLock.WaitAsync(TestContext.Current.CancellationToken);
-        try
-        {
-            var saveTask = service.SaveImagesAsync(item, TestContext.Current.CancellationToken);
-            Assert.False(saveTask.IsCompleted);
-            dbFactory.Verify(factory => factory.CreateDbContextAsync(It.IsAny<CancellationToken>()), Times.Never);
-
-            itemLock.Release();
-            await Assert.ThrowsAsync<InvalidOperationException>(() => saveTask);
-        }
-        finally
-        {
-            if (itemLock.CurrentCount == 0)
-            {
-                itemLock.Release();
-            }
-        }
-
-        dbFactory.Verify(factory => factory.CreateDbContextAsync(It.IsAny<CancellationToken>()), Times.Once);
-    }
-
-    [Fact]
-    public void UpdatePeople_WaitsForSameItemPersistenceLockBeforeOpeningDatabaseContext()
-    {
-        var itemId = Guid.NewGuid();
-        var itemLock = ItemPersistenceService.GetItemPersistenceLock(itemId);
-        var dbFactory = new Mock<IDbContextFactory<MulletaFlixDbContext>>();
-        dbFactory
-            .Setup(factory => factory.CreateDbContext())
-            .Throws(new InvalidOperationException("Database context requested"));
-        var repository = new PeopleRepository(dbFactory.Object, Mock.Of<IItemTypeLookup>());
-        using var started = new ManualResetEventSlim();
-        using var finished = new ManualResetEventSlim();
-        Exception? updateException = null;
-        var updateThread = new Thread(() =>
-        {
-            started.Set();
-            try
-            {
-                repository.UpdatePeople(itemId, [new PersonInfo { Name = "Locked person" }]);
-            }
-            catch (Exception exception)
-            {
-                updateException = exception;
-            }
-            finally
-            {
-                finished.Set();
-            }
-        });
-
-        itemLock.Wait(TestContext.Current.CancellationToken);
-        try
-        {
-            updateThread.Start();
-            Assert.True(started.Wait(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken), "UpdatePeople worker did not start.");
-            Assert.True(
-                SpinWait.SpinUntil(
-                    () => !updateThread.IsAlive || (updateThread.ThreadState & ThreadState.WaitSleepJoin) != 0,
-                    TimeSpan.FromSeconds(5)),
-                "UpdatePeople worker did not reach the persistence-lock wait.");
-            Assert.True(updateThread.IsAlive, "UpdatePeople must wait for the item's persistence stripe.");
-            Assert.False(finished.IsSet);
-            dbFactory.Verify(factory => factory.CreateDbContext(), Times.Never);
-
-            itemLock.Release();
-            Assert.True(finished.Wait(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken), "UpdatePeople worker did not finish after lock release.");
-        }
-        finally
-        {
-            if (itemLock.CurrentCount == 0)
-            {
-                itemLock.Release();
-            }
-        }
-
-        Assert.IsType<InvalidOperationException>(updateException);
-        dbFactory.Verify(factory => factory.CreateDbContext(), Times.Once);
-    }
-
-    [Fact]
-    public void UpdateInheritedValues_WaitsForAnyItemPersistenceLockBeforeOpeningDatabaseContext()
-    {
-        var itemId = Guid.NewGuid();
-        var itemLock = ItemPersistenceService.GetItemPersistenceLock(itemId);
-        var dbFactory = new Mock<IDbContextFactory<MulletaFlixDbContext>>();
-        dbFactory
-            .Setup(factory => factory.CreateDbContext())
-            .Throws(new InvalidOperationException("Database context requested"));
-        var service = new ItemPersistenceService(
-            dbFactory.Object,
-            Mock.Of<IServerApplicationHost>(),
-            NullLogger<ItemPersistenceService>.Instance);
-        using var started = new ManualResetEventSlim();
-        using var finished = new ManualResetEventSlim();
-        Exception? updateException = null;
-        var updateThread = new Thread(() =>
-        {
-            started.Set();
-            try
-            {
-                service.UpdateInheritedValues();
-            }
-            catch (Exception exception)
-            {
-                updateException = exception;
-            }
-            finally
-            {
-                finished.Set();
-            }
-        });
-
-        itemLock.Wait(TestContext.Current.CancellationToken);
-        try
-        {
-            updateThread.Start();
-            Assert.True(started.Wait(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken), "UpdateInheritedValues worker did not start.");
-            Assert.True(
-                SpinWait.SpinUntil(
-                    () => !updateThread.IsAlive || (updateThread.ThreadState & ThreadState.WaitSleepJoin) != 0,
-                    TimeSpan.FromSeconds(5)),
-                "UpdateInheritedValues worker did not reach the persistence-lock wait.");
-            Assert.True(updateThread.IsAlive, "UpdateInheritedValues must wait for every item persistence stripe.");
-            Assert.False(finished.IsSet);
-            dbFactory.Verify(factory => factory.CreateDbContext(), Times.Never);
-
-            itemLock.Release();
-            Assert.True(finished.Wait(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken), "UpdateInheritedValues worker did not finish after lock release.");
-        }
-        finally
-        {
-            if (itemLock.CurrentCount == 0)
-            {
-                itemLock.Release();
-            }
-        }
-
-        Assert.IsType<InvalidOperationException>(updateException);
-        dbFactory.Verify(factory => factory.CreateDbContext(), Times.Once);
-    }
-
-    [Theory]
-    [InlineData(1205)]
-    [InlineData(1213)]
-    public async Task SaveImagesAsync_RetriesTransientLockFailuresThreeTimesThenPropagates(int errorCode)
-    {
-        var expectedException = new InvalidOperationException(
-            "Transient database failure.",
-            CreateMySqlException(errorCode));
-        var logger = new CapturingLogger<ItemPersistenceService>();
-        var dbFactory = new Mock<IDbContextFactory<MulletaFlixDbContext>>();
-        dbFactory
-            .Setup(factory => factory.CreateDbContextAsync(It.IsAny<CancellationToken>()))
-            .ThrowsAsync(expectedException);
-        var itemId = Guid.NewGuid();
-        var service = new ItemPersistenceService(
-            dbFactory.Object,
-            Mock.Of<IServerApplicationHost>(),
-            logger);
-
-        var actualException = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => service.SaveImagesAsync(new Movie { Id = itemId }, TestContext.Current.CancellationToken));
-
-        Assert.Same(expectedException, actualException);
-        dbFactory.Verify(factory => factory.CreateDbContextAsync(It.IsAny<CancellationToken>()), Times.Exactly(3));
-        Assert.Contains(logger.Messages, message =>
-            message.Contains($"process {Environment.ProcessId}", StringComparison.Ordinal)
-            && message.Contains(
-                $"assembly version {typeof(ItemPersistenceService).Assembly.GetName().Version?.ToString(3)}",
-                StringComparison.Ordinal));
-        Assert.Contains(logger.Messages, message =>
-            message.Contains("exhausted 3 attempts", StringComparison.Ordinal)
-            && message.Contains(itemId.ToString(), StringComparison.Ordinal));
-    }
-
-    [Fact]
-    public async Task SaveImagesAsync_RetriesTransientConnectionFailuresTenTimesThenPropagates()
-    {
-        var expectedException = new InvalidOperationException(
-            "Transient database connection failure.",
-            CreateMySqlException(1042));
-        var dbFactory = new Mock<IDbContextFactory<MulletaFlixDbContext>>();
-        dbFactory
-            .Setup(factory => factory.CreateDbContextAsync(It.IsAny<CancellationToken>()))
-            .ThrowsAsync(expectedException);
+        var dbFactory = new Mock<IDbContextFactory<MulletaFlixDbContext>>(MockBehavior.Strict);
         var service = new ItemPersistenceService(
             dbFactory.Object,
             Mock.Of<IServerApplicationHost>(),
             NullLogger<ItemPersistenceService>.Instance);
 
-        var actualException = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => service.SaveImagesAsync(new Movie { Id = Guid.NewGuid() }, TestContext.Current.CancellationToken));
-
-        Assert.Same(expectedException, actualException);
-        dbFactory.Verify(factory => factory.CreateDbContextAsync(It.IsAny<CancellationToken>()), Times.Exactly(10));
-    }
-
-    [Fact]
-    public async Task SaveImagesAsync_DoesNotRetryPermanentDatabaseFailure()
-    {
-        var expectedException = new InvalidOperationException("Permanent database failure.");
-        var dbFactory = new Mock<IDbContextFactory<MulletaFlixDbContext>>();
-        dbFactory
-            .Setup(factory => factory.CreateDbContextAsync(It.IsAny<CancellationToken>()))
-            .ThrowsAsync(expectedException);
-        var service = new ItemPersistenceService(
-            dbFactory.Object,
-            Mock.Of<IServerApplicationHost>(),
-            NullLogger<ItemPersistenceService>.Instance);
-
-        var actualException = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => service.SaveImagesAsync(new Movie { Id = Guid.NewGuid() }, TestContext.Current.CancellationToken));
-
-        Assert.Same(expectedException, actualException);
-        dbFactory.Verify(factory => factory.CreateDbContextAsync(It.IsAny<CancellationToken>()), Times.Once);
-    }
-
-    [Fact]
-    public async Task DeleteExpiredPlaceholderUserData_WaitsForPlaceholderLockBeforeOpeningDatabaseContext()
-    {
-        var placeholderLock = ItemPersistenceService.GetItemPersistenceLock(BaseItemRepository.PlaceholderId);
-        var dbFactory = new Mock<IDbContextFactory<MulletaFlixDbContext>>();
-        dbFactory
-            .Setup(factory => factory.CreateDbContextAsync(It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new InvalidOperationException("Database context requested"));
-        var service = new ItemPersistenceService(
-            dbFactory.Object,
-            Mock.Of<IServerApplicationHost>(),
-            NullLogger<ItemPersistenceService>.Instance);
-
-        await placeholderLock.WaitAsync(TestContext.Current.CancellationToken);
-        try
-        {
-            var cleanupTask = service.DeleteExpiredPlaceholderUserDataAsync(DateTime.UtcNow, CancellationToken.None);
-            Assert.False(cleanupTask.IsCompleted);
-            dbFactory.Verify(factory => factory.CreateDbContextAsync(It.IsAny<CancellationToken>()), Times.Never);
-
-            placeholderLock.Release();
-            await Assert.ThrowsAsync<InvalidOperationException>(() => cleanupTask);
-        }
-        finally
-        {
-            if (placeholderLock.CurrentCount == 0)
-            {
-                placeholderLock.Release();
-            }
-        }
-
-        dbFactory.Verify(factory => factory.CreateDbContextAsync(It.IsAny<CancellationToken>()), Times.Once);
-    }
-
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void SaveItems_WaitsForParentOrOwnerPersistenceLockBeforeEvaluatingMetadata(bool useParentId)
-    {
-        var itemId = Guid.NewGuid();
-        var relatedId = Guid.NewGuid();
-        while ((itemId.GetHashCode() & 15) == (relatedId.GetHashCode() & 15))
-        {
-            relatedId = Guid.NewGuid();
-        }
-
-        var itemLock = ItemPersistenceService.GetItemPersistenceLock(relatedId);
-        var dbFactory = new Mock<IDbContextFactory<MulletaFlixDbContext>>();
-        dbFactory
-            .Setup(factory => factory.CreateDbContext())
-            .Throws(new InvalidOperationException("Database context requested"));
-        var service = new ItemPersistenceService(
-            dbFactory.Object,
-            Mock.Of<IServerApplicationHost>(),
-            NullLogger<ItemPersistenceService>.Instance);
-        var item = new PersistenceLockTestMovie
-        {
-            Id = itemId,
-            ParentId = useParentId ? relatedId : Guid.Empty,
-            OwnerId = useParentId ? Guid.Empty : relatedId
-        };
-        using var started = new ManualResetEventSlim();
-        using var finished = new ManualResetEventSlim();
-        Exception? saveException = null;
-        var saveThread = new Thread(() =>
-        {
-            started.Set();
-            try
-            {
-                service.SaveItems([item], CancellationToken.None);
-            }
-            catch (Exception ex)
-            {
-                saveException = ex;
-            }
-            finally
-            {
-                finished.Set();
-            }
-        });
-
-        itemLock.Wait(TestContext.Current.CancellationToken);
-        try
-        {
-            saveThread.Start();
-            Assert.True(started.Wait(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken), "SaveItems worker did not start.");
-            Assert.True(
-                SpinWait.SpinUntil(
-                    () => !saveThread.IsAlive || (saveThread.ThreadState & ThreadState.WaitSleepJoin) != 0,
-                    TimeSpan.FromSeconds(5)),
-                "SaveItems worker did not reach the lock wait.");
-            Assert.True(saveThread.IsAlive, "SaveItems should still be blocked on the related item lock.");
-            Assert.False(finished.IsSet);
-            dbFactory.Verify(factory => factory.CreateDbContext(), Times.Never);
-
-            itemLock.Release();
-            Assert.True(finished.Wait(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken), "SaveItems worker did not finish after lock release.");
-            // The fixture lacks BaseItem.LibraryManager, so the worker stops before opening the database.
-            Assert.IsType<NullReferenceException>(saveException);
-            dbFactory.Verify(factory => factory.CreateDbContext(), Times.Never);
-        }
-        finally
-        {
-            if (itemLock.CurrentCount == 0)
-            {
-                itemLock.Release();
-            }
-
-            if (saveThread.IsAlive)
-            {
-                saveThread.Join(TimeSpan.FromSeconds(5));
-            }
-        }
+        service.SaveItems(Array.Empty<BaseItem>(), default);
 
         dbFactory.Verify(factory => factory.CreateDbContext(), Times.Never);
+    }
+
+    [Fact]
+    public void SaveItems_PlaceholderOnlyBatchDoesNotCreateDatabaseContext()
+    {
+        var dbFactory = new Mock<IDbContextFactory<MulletaFlixDbContext>>(MockBehavior.Strict);
+        var service = new ItemPersistenceService(
+            dbFactory.Object,
+            Mock.Of<IServerApplicationHost>(),
+            NullLogger<ItemPersistenceService>.Instance);
+
+        service.SaveItems([new Movie { Id = BaseItemRepository.PlaceholderId }], default);
+
+        dbFactory.Verify(factory => factory.CreateDbContext(), Times.Never);
+    }
+
+    [Fact]
+    public void GetItemIdsOwnedBy_QueriesOwnerIdsInBatches()
+    {
+        using var context = CreateContext();
+        var ownerIds = Enumerable.Range(0, 2005).Select(_ => Guid.NewGuid()).ToArray();
+        var expectedIds = new[] { Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid() };
+        context.BaseItems.AddRange(
+            new BaseItemEntity { Id = expectedIds[0], Type = "Movie", OwnerId = ownerIds[0] },
+            new BaseItemEntity { Id = expectedIds[1], Type = "Movie", OwnerId = ownerIds[1000] },
+            new BaseItemEntity { Id = expectedIds[2], Type = "Movie", OwnerId = ownerIds[^1] });
+        context.SaveChanges();
+
+        var actualIds = ItemPersistenceService.GetItemIdsOwnedBy(context, ownerIds);
+
+        Assert.Equal(expectedIds.ToHashSet(), actualIds);
+    }
+
+    [Fact]
+    public void GetOwnedDescendantIdsBatch_TraversesMoreThanOneQueryBatch()
+    {
+        using var context = CreateContext();
+        var parent = new BaseItemEntity { Id = Guid.NewGuid(), Type = "Folder", IsFolder = true };
+        var children = Enumerable.Range(0, 2005)
+            .Select(_ => new BaseItemEntity { Id = Guid.NewGuid(), Type = "Movie" })
+            .ToArray();
+        context.BaseItems.AddRange([parent, .. children]);
+        context.AncestorIds.AddRange(children.Select(child => new AncestorId
+        {
+            ParentItemId = parent.Id,
+            ItemId = child.Id,
+            ParentItem = parent,
+            Item = child
+        }));
+        context.SaveChanges();
+
+        var actualIds = DescendantQueryHelper.GetOwnedDescendantIdsBatch(context, [parent.Id]);
+
+        Assert.Equal(children.Length, actualIds.Count);
+        Assert.All(children, child => Assert.Contains(child.Id, actualIds));
+    }
+
+    [Fact]
+    public void GetOwnedDescendantIdsBatch_ChunksMoreThanOneBatchOfRootFolders()
+    {
+        using var context = CreateContext();
+        var parents = Enumerable.Range(0, 2005)
+            .Select(_ => new BaseItemEntity { Id = Guid.NewGuid(), Type = "Folder", IsFolder = true })
+            .ToArray();
+        var children = parents.Select(_ => new BaseItemEntity { Id = Guid.NewGuid(), Type = "Movie" }).ToArray();
+        context.BaseItems.AddRange([.. parents, .. children]);
+        context.AncestorIds.AddRange(parents.Zip(children, (parent, child) => new AncestorId
+        {
+            ParentItemId = parent.Id,
+            ItemId = child.Id,
+            ParentItem = parent,
+            Item = child
+        }));
+        context.SaveChanges();
+
+        var actualIds = DescendantQueryHelper.GetOwnedDescendantIdsBatch(context, parents.Select(parent => parent.Id).ToArray());
+
+        Assert.Equal(children.Length, actualIds.Count);
+        Assert.All(children, child => Assert.Contains(child.Id, actualIds));
+    }
+
+    [Fact]
+    public void ImageInfoMapper_PreservesProviderAndLanguage()
+    {
+        var itemId = Guid.NewGuid();
+        var entity = new BaseItemImageInfo
+        {
+            Id = Guid.NewGuid(),
+            ItemId = itemId,
+            ImageType = ImageInfoImageType.Primary,
+            Path = "poster.jpg",
+            ProviderName = "TheMovieDb",
+            Language = "pt-br",
+            Item = null!
+        };
+
+        var mapped = BaseItemMapper.MapImageFromEntity(entity, null);
+        var remapped = BaseItemMapper.MapImageToEntity(itemId, mapped);
+
+        Assert.Equal("TheMovieDb", mapped.ProviderName);
+        Assert.Equal("pt-br", mapped.Language);
+        Assert.Equal("TheMovieDb", remapped.ProviderName);
+        Assert.Equal("pt-br", remapped.Language);
+    }
+
+    [Fact]
+    public void ImageInfosMatch_DetectsProviderAndLanguageChanges()
+    {
+        var existing = new BaseItemImageInfo
+        {
+            Id = Guid.NewGuid(),
+            ItemId = Guid.NewGuid(),
+            ImageType = ImageInfoImageType.Primary,
+            Path = "poster.jpg",
+            ProviderName = "TheMovieDb",
+            Language = "en",
+            Item = null!
+        };
+        var same = new BaseItemImageInfo
+        {
+            Id = Guid.NewGuid(),
+            ItemId = existing.ItemId,
+            ImageType = ImageInfoImageType.Primary,
+            Path = "poster.jpg",
+            ProviderName = "TheMovieDb",
+            Language = "en",
+            Item = null!
+        };
+        var changedLanguage = new BaseItemImageInfo
+        {
+            Id = Guid.NewGuid(),
+            ItemId = existing.ItemId,
+            ImageType = ImageInfoImageType.Primary,
+            Path = "poster.jpg",
+            ProviderName = "TheMovieDb",
+            Language = "pt-br",
+            Item = null!
+        };
+        var changedProvider = new BaseItemImageInfo
+        {
+            Id = Guid.NewGuid(),
+            ItemId = existing.ItemId,
+            ImageType = ImageInfoImageType.Primary,
+            Path = "poster.jpg",
+            ProviderName = "Fanart",
+            Item = null!
+        };
+
+        Assert.True(ItemPersistenceService.ImageInfosMatch(existing, same));
+        Assert.False(ItemPersistenceService.ImageInfosMatch(existing, changedLanguage));
+        Assert.False(ItemPersistenceService.ImageInfosMatch(existing, changedProvider));
+    }
+
+    [Fact]
+    public void ImageInfoCollectionsMatch_IsOrderIndependentAndMatchesDuplicatesOneToOne()
+    {
+        var itemId = Guid.NewGuid();
+        var existing = new[]
+        {
+            CreateImageInfo(itemId, "poster.jpg", "en"),
+            CreateImageInfo(itemId, "poster.jpg", "pt-br")
+        };
+        var sameInReverseOrder = new[]
+        {
+            CreateImageInfo(itemId, "poster.jpg", "pt-br"),
+            CreateImageInfo(itemId, "poster.jpg", "en")
+        };
+        var changedDuplicate = new[]
+        {
+            CreateImageInfo(itemId, "poster.jpg", "en"),
+            CreateImageInfo(itemId, "poster.jpg", "en")
+        };
+
+        Assert.True(ItemPersistenceService.ImageInfoCollectionsMatch(existing, sameInReverseOrder));
+        Assert.False(ItemPersistenceService.ImageInfoCollectionsMatch(existing, changedDuplicate));
+    }
+
+    [Fact]
+    public void ImageInfoCollectionsMatch_DetectsAddedAndRemovedImages()
+    {
+        var itemId = Guid.NewGuid();
+        var existing = new[] { CreateImageInfo(itemId, "poster.jpg", "pt-br") };
+
+        Assert.False(ItemPersistenceService.ImageInfoCollectionsMatch(existing, Array.Empty<BaseItemImageInfo>()));
+        Assert.False(ItemPersistenceService.ImageInfoCollectionsMatch(
+            Array.Empty<BaseItemImageInfo>(),
+            existing));
+    }
+
+    [Fact]
+    public void TrailerTypeCollectionsMatch_IgnoresOrderAndPreservesDuplicateCounts()
+    {
+        var existing = new[]
+        {
+            new BaseItemTrailerType { Id = 1, ItemId = Guid.NewGuid(), Item = null! },
+            new BaseItemTrailerType { Id = 2, ItemId = Guid.NewGuid(), Item = null! },
+            new BaseItemTrailerType { Id = 2, ItemId = Guid.NewGuid(), Item = null! }
+        };
+        var sameInDifferentOrder = new[]
+        {
+            new BaseItemTrailerType { Id = 2, ItemId = Guid.NewGuid(), Item = null! },
+            new BaseItemTrailerType { Id = 1, ItemId = Guid.NewGuid(), Item = null! },
+            new BaseItemTrailerType { Id = 2, ItemId = Guid.NewGuid(), Item = null! }
+        };
+        var missingDuplicate = new[]
+        {
+            new BaseItemTrailerType { Id = 2, ItemId = Guid.NewGuid(), Item = null! },
+            new BaseItemTrailerType { Id = 1, ItemId = Guid.NewGuid(), Item = null! }
+        };
+
+        Assert.True(ItemPersistenceService.TrailerTypeCollectionsMatch(existing, sameInDifferentOrder));
+        Assert.False(ItemPersistenceService.TrailerTypeCollectionsMatch(existing, missingDuplicate));
+        Assert.False(ItemPersistenceService.TrailerTypeCollectionsMatch(
+            existing,
+            [.. sameInDifferentOrder, new BaseItemTrailerType { Id = 3, ItemId = Guid.NewGuid(), Item = null! }]));
     }
 
     [Fact]
@@ -586,6 +405,16 @@ public class ItemPersistenceServiceTests
         var result = ItemPersistenceService.IsTransientMetadataConflict(ex);
 
         Assert.Equal(expected, result);
+    }
+
+    [Theory]
+    [InlineData(1213, true)]
+    [InlineData(1205, true)]
+    [InlineData(1062, false)]
+    [InlineData(1452, false)]
+    public void IsTransientMetadataConflict_RecognizesDirectMariaDbLockErrors(int errorCode, bool expected)
+    {
+        Assert.Equal(expected, ItemPersistenceService.IsTransientMetadataConflict(CreateMySqlException(errorCode)));
     }
 
     /// <summary>
@@ -812,10 +641,17 @@ public class ItemPersistenceServiceTests
             lockingBehavior.Object);
     }
 
-    private sealed class PersistenceLockTestMovie : Movie
+    private static BaseItemImageInfo CreateImageInfo(Guid itemId, string path, string? language)
     {
-        public override bool SupportsAncestors => false;
-
-        public override bool IsTopParent => true;
+        return new BaseItemImageInfo
+        {
+            Id = Guid.NewGuid(),
+            ItemId = itemId,
+            ImageType = ImageInfoImageType.Primary,
+            Path = path,
+            ProviderName = "TheMovieDb",
+            Language = language,
+            Item = null!
+        };
     }
 }

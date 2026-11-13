@@ -13,36 +13,90 @@ public sealed class FileSystemHelperPathSafetyTests
     [InlineData("../outside")]
     [InlineData("..\\outside")]
     [InlineData("C:\\outside")]
-    public void GetUserConfigurationDirectoryPath_RejectsUnsafeUsername(string username)
+    public void TryGetChildPath_RejectsTraversalAndRootedNames(string childName)
     {
-        var root = Path.Combine(Path.GetTempPath(), "mfx-users-" + Guid.NewGuid().ToString("N"));
-
-        Assert.Throws<ArgumentException>(() => FileSystemHelper.GetUserConfigurationDirectoryPath(root, username));
+        Assert.False(FileSystemHelper.TryGetChildPath(Path.GetTempPath(), childName, out _));
     }
 
     [Fact]
-    public void GetUserConfigurationDirectoryPath_ResolvesSafeUsernameInsideRoot()
+    public void TryGetChildPath_ReturnsDirectChildPath()
     {
-        var root = Path.Combine(Path.GetTempPath(), "mfx-users-" + Guid.NewGuid().ToString("N"));
+        var root = Path.Combine(Path.GetTempPath(), "mfx-child-path-" + Guid.NewGuid().ToString("N"));
 
-        var path = FileSystemHelper.GetUserConfigurationDirectoryPath(root, "raphael.pera");
-
-        Assert.True(FileSystemHelper.IsPathWithinRoot(path, root));
-        Assert.Equal(Path.GetFullPath(Path.Combine(root, "raphael.pera")), path);
+        Assert.True(FileSystemHelper.TryGetChildPath(root, "valid.user", out var childPath));
+        Assert.Equal(Path.Combine(Path.GetFullPath(root), "valid.user"), childPath);
     }
 
     [Fact]
-    public void GetUserConfigurationDirectoryPath_RejectsWindowsTrailingDotAliases()
+    public void TryGetChildPath_RejectsExistingSymlinkChild()
     {
-        if (!OperatingSystem.IsWindows())
+        var root = Directory.CreateTempSubdirectory("mfx-child-link-").FullName;
+        var outside = Directory.CreateTempSubdirectory("mfx-child-outside-").FullName;
+        var link = Path.Combine(root, "linked-user");
+        try
         {
-            return;
+            try
+            {
+                Directory.CreateSymbolicLink(link, outside);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+            {
+                Assert.Skip($"Creating a symbolic link is unavailable in this environment: {exception.GetType().Name}.");
+            }
+
+            Assert.False(FileSystemHelper.TryGetChildPath(root, "linked-user", out _));
         }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+            Directory.Delete(outside, recursive: true);
+        }
+    }
 
-        var root = Path.Combine(Path.GetTempPath(), "mfx-users-" + Guid.NewGuid().ToString("N"));
+    [Fact]
+    public void TryGetChildPath_RejectsTrailingPeriodOnWindows()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.False(FileSystemHelper.TryGetChildPath(Path.GetTempPath(), "username.", out _));
+        }
+        else
+        {
+            Assert.True(FileSystemHelper.TryGetChildPath(Path.GetTempPath(), "username.", out _));
+        }
+    }
 
-        Assert.Throws<ArgumentException>(() => FileSystemHelper.GetUserConfigurationDirectoryPath(root, ".. ."));
-        Assert.Throws<ArgumentException>(() => FileSystemHelper.GetUserConfigurationDirectoryPath(root, "profile."));
+    [Fact]
+    public void TryGetChildPath_RejectsTrailingSpaceOnWindows()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.False(FileSystemHelper.TryGetChildPath(Path.GetTempPath(), "username ", out _));
+        }
+        else
+        {
+            Assert.True(FileSystemHelper.TryGetChildPath(Path.GetTempPath(), "username ", out _));
+        }
+    }
+
+    [Theory]
+    [InlineData("NUL")]
+    [InlineData("NUL.txt")]
+    [InlineData(" NUL.txt")]
+    [InlineData("CONIN$")]
+    [InlineData("COM1")]
+    [InlineData("COM¹")]
+    [InlineData("LPT³.log")]
+    public void TryGetChildPath_RejectsWindowsDeviceNames(string childName)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.False(FileSystemHelper.TryGetChildPath(Path.GetTempPath(), childName, out _));
+        }
+        else
+        {
+            Assert.True(FileSystemHelper.TryGetChildPath(Path.GetTempPath(), childName, out _));
+        }
     }
 
     [Fact]

@@ -9,6 +9,7 @@ import {
     ensureMediaLibrariesReady,
     getVirtualFolderByLibrary,
     getFirstItemFromVirtualFolder,
+    getVirtualFolderItemDiagnostics,
     MOVIES_LIBRARY
 } from '../support/media-library.mjs';
 import { ensureWizardCompleted } from '../support/wizard.mjs';
@@ -24,10 +25,12 @@ test.describe.serial('33 - Item Details E2E: full interaction flow', () => {
         // Prepare media library and get a test item
         await ensureMediaLibrariesReady(page, { libraries: [ MOVIES_LIBRARY ], settleMs: 5_000 });
         const moviesFolder = await getVirtualFolderByLibrary(page, MOVIES_LIBRARY);
-        const testItem = await getFirstItemFromVirtualFolder(page, moviesFolder?.Id);
+        const movieLibraryId = moviesFolder?.ItemId || moviesFolder?.Id;
+        const testItem = await getFirstItemFromVirtualFolder(page, movieLibraryId);
 
         if (!testItem?.id) {
-            throw new Error('Could not find a test item in the media library.');
+            const diagnostics = await getVirtualFolderItemDiagnostics(page, movieLibraryId);
+            throw new Error(`Could not find a test item in the media library. Diagnostics: ${JSON.stringify(diagnostics)}`);
         }
 
         // ========== TEST 1: NAVIGATE TO ITEM DETAILS PAGE ==========
@@ -45,13 +48,14 @@ test.describe.serial('33 - Item Details E2E: full interaction flow', () => {
         const miscInfoPrimary = page.locator('.itemMiscInfo-primary');
         await expect(miscInfoPrimary).toBeVisible({ timeout: 5_000 });
 
-        // Secondary media info is optional for movies and can be empty/hidden.
+        // Secondary media info is reserved for live programs. The helper
+        // intentionally returns no content for movies, so the empty row must
+        // stay hidden instead of being required to display blank metadata.
         const miscInfoSecondary = page.locator('.itemMiscInfo-secondary');
-        await expect(miscInfoSecondary).toHaveCount(1);
-        const secondaryVisible = await miscInfoSecondary.isVisible().catch(() => false);
-        if (secondaryVisible) {
-            const secondaryText = await miscInfoSecondary.textContent();
-            expect(secondaryText?.trim().length).toBeGreaterThan(0);
+        if (testItem.type === 'Program') {
+            await expect(miscInfoSecondary).toBeVisible({ timeout: 5_000 });
+        } else {
+            await expect(miscInfoSecondary).toBeHidden({ timeout: 5_000 });
         }
 
         // ========== TEST 4: VERIFY POSTER IMAGE LOADS ==========
@@ -153,7 +157,8 @@ test.describe.serial('33 - Item Details E2E: full interaction flow', () => {
 
         await ensureMediaLibrariesReady(page, { libraries: [ MOVIES_LIBRARY ], settleMs: 5_000 });
         const moviesFolder = await getVirtualFolderByLibrary(page, MOVIES_LIBRARY);
-        const testItem = await getFirstItemFromVirtualFolder(page, moviesFolder?.Id);
+        const movieLibraryId = moviesFolder?.ItemId || moviesFolder?.Id;
+        const testItem = await getFirstItemFromVirtualFolder(page, movieLibraryId);
 
         if (!testItem?.id) {
             throw new Error('Could not find a test item in the media library.');
@@ -209,7 +214,8 @@ test.describe.serial('33 - Item Details E2E: full interaction flow', () => {
 
         await ensureMediaLibrariesReady(page, { libraries: [ MOVIES_LIBRARY ], settleMs: 5_000 });
         const moviesFolder = await getVirtualFolderByLibrary(page, MOVIES_LIBRARY);
-        const testItem = await getFirstItemFromVirtualFolder(page, moviesFolder?.Id);
+        const movieLibraryId = moviesFolder?.ItemId || moviesFolder?.Id;
+        const testItem = await getFirstItemFromVirtualFolder(page, movieLibraryId);
 
         if (!testItem?.id) {
             throw new Error('Could not find a test item in the media library.');

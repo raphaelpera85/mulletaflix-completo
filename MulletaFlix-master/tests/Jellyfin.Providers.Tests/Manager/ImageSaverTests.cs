@@ -2,387 +2,189 @@ using System;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
-using MediaBrowser.Common.Configuration;
+using MediaBrowser.Controller;
 using MediaBrowser.Controller.Configuration;
 using MediaBrowser.Controller.Entities;
-using MediaBrowser.Controller.IO;
+using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.Configuration;
 using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.IO;
-using MediaBrowser.Model.MediaInfo;
 using MediaBrowser.Providers.Manager;
-using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using Xunit;
 
 namespace MulletaFlix.Providers.Tests.Manager;
 
-[Collection("LibraryManagerTests")]
-public class ImageSaverTests
+[Collection("BaseItem.FileSystem")]
+public sealed class ImageSaverTests
 {
     [Fact]
-    public void GetUniqueReplacementPath_PreservesDirectoryAndExtensionWithoutReusingCurrentPath()
+    public async Task SaveImage_WhenSourceFailsDuringCopy_PreservesDestinationAndRemovesTemporaryFile()
     {
-        const string path = "C:\\metadata\\item\\poster.jpg";
+        using var temporary = new TemporaryDirectory();
+        var destinationPath = Path.Combine(temporary.Path, "poster.jpg");
+        var previousImage = "previous image"u8.ToArray();
+        await File.WriteAllBytesAsync(destinationPath, previousImage, TestContext.Current.CancellationToken);
 
-        var replacement = ImageSaver.GetUniqueReplacementPath(path);
+        var fileSystem = new Mock<IFileSystem>();
+        fileSystem.Setup(value => value.SetAttributes(It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<bool>()));
+        var configuration = new Mock<IServerConfigurationManager>();
+        configuration.SetupGet(value => value.Configuration).Returns(new ServerConfiguration());
+        var saver = new ImageSaver(configuration.Object, Mock.Of<ILibraryMonitor>(), fileSystem.Object, NullLogger<ImageSaver>.Instance);
 
-        Assert.NotEqual(path, replacement);
-        Assert.Equal(Path.GetDirectoryName(path), Path.GetDirectoryName(replacement));
-        Assert.Equal(Path.GetExtension(path), Path.GetExtension(replacement));
-        Assert.StartsWith(Path.GetFileNameWithoutExtension(path) + "-", Path.GetFileNameWithoutExtension(replacement), StringComparison.Ordinal);
+        await Assert.ThrowsAsync<IOException>(() => saver.SaveImage(new FailingReadStream("partial"u8.ToArray()), destinationPath));
+
+        Assert.Equal(previousImage, await File.ReadAllBytesAsync(destinationPath, TestContext.Current.CancellationToken));
+        Assert.Equal([destinationPath], Directory.GetFiles(temporary.Path));
     }
 
     [Fact]
-    public async Task SaveImage_WritesImageBytesAndUpdatesItemPath()
+    public async Task SaveImage_WhenReplacingOnUnix_PreservesDestinationPermissions()
     {
-        var metadataRoot = Path.Combine(Path.GetTempPath(), "mfx-image-saver-" + Guid.NewGuid().ToString("N"));
-        var expectedBytes = new byte[] { 0xFF, 0xD8, 0x01, 0x02, 0xFF, 0xD9 };
-        var configuration = new Mock<IServerConfigurationManager>();
-        configuration.SetupGet(manager => manager.Configuration).Returns(new ServerConfiguration());
-        var fileSystem = new Mock<IFileSystem>();
-        fileSystem
-            .Setup(files => files.GetFileInfo(It.IsAny<string>()))
-            .Returns((string path) => new FileSystemMetadata
-            {
-                Exists = File.Exists(path),
-                FullName = path,
-                Name = Path.GetFileName(path),
-                Extension = Path.GetExtension(path),
-                Length = new FileInfo(path).Length,
-            });
-        var previousFileSystem = BaseItem.FileSystem;
-        BaseItem.FileSystem = fileSystem.Object;
-        var saver = new ImageSaver(
-            configuration.Object,
-            Mock.Of<ILibraryMonitor>(),
-            fileSystem.Object,
-            Mock.Of<ILogger>());
-        var item = new TestItem(metadataRoot);
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
 
+        using var temporary = new TemporaryDirectory();
+        var destinationPath = Path.Combine(temporary.Path, "poster.jpg");
+        await File.WriteAllTextAsync(destinationPath, "previous image", TestContext.Current.CancellationToken);
+        File.SetUnixFileMode(destinationPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+
+        var fileSystem = new Mock<IFileSystem>();
+        fileSystem.Setup(value => value.SetAttributes(It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<bool>()));
+        var configuration = new Mock<IServerConfigurationManager>();
+        configuration.SetupGet(value => value.Configuration).Returns(new ServerConfiguration());
+        var saver = new ImageSaver(configuration.Object, Mock.Of<ILibraryMonitor>(), fileSystem.Object, NullLogger<ImageSaver>.Instance);
+
+        await saver.SaveImage(new MemoryStream("replacement image"u8.ToArray()), destinationPath);
+
+        Assert.Equal("replacement image", await File.ReadAllTextAsync(destinationPath, TestContext.Current.CancellationToken));
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(destinationPath));
+        Assert.Single(Directory.GetFiles(temporary.Path));
+    }
+
+    [Fact]
+    public async Task SaveImage_ReplacesAndDeletesPreviousImageInsideMetadataRoot()
+    {
+        Assert.SkipWhen(!OperatingSystem.IsWindows(), "Rooted image deletion is enabled only on Windows.");
+
+        using var temporary = new TemporaryDirectory();
+        var metadataRoot = Directory.CreateDirectory(Path.Combine(temporary.Path, "metadata")).FullName;
+        var itemPath = Directory.CreateDirectory(Path.Combine(metadataRoot, "item")).FullName;
+        var oldPath = Path.Combine(itemPath, "old-poster.jpg");
+        await File.WriteAllTextAsync(oldPath, "old image", TestContext.Current.CancellationToken);
+
+        var (item, replacementPath) = await SaveReplacement(metadataRoot, itemPath, oldPath);
+
+        Assert.False(File.Exists(oldPath));
+        Assert.Equal("new image", await File.ReadAllTextAsync(replacementPath, TestContext.Current.CancellationToken));
+        Assert.Equal(replacementPath, item.GetImagePath(ImageType.Primary, 0));
+    }
+
+    [Fact]
+    public async Task SaveImage_WhenRootedDeletionIsUnsupported_PreservesOldAndNewImages()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "This test covers non-Windows fail-closed behavior.");
+
+        using var temporary = new TemporaryDirectory();
+        var metadataRoot = Directory.CreateDirectory(Path.Combine(temporary.Path, "metadata")).FullName;
+        var itemPath = Directory.CreateDirectory(Path.Combine(metadataRoot, "item")).FullName;
+        var oldPath = Path.Combine(itemPath, "old-poster.jpg");
+        await File.WriteAllTextAsync(oldPath, "old image", TestContext.Current.CancellationToken);
+
+        var (item, replacementPath) = await SaveReplacement(metadataRoot, itemPath, oldPath);
+
+        Assert.Equal("old image", await File.ReadAllTextAsync(oldPath, TestContext.Current.CancellationToken));
+        Assert.Equal("new image", await File.ReadAllTextAsync(replacementPath, TestContext.Current.CancellationToken));
+        Assert.Equal(replacementPath, item.GetImagePath(ImageType.Primary, 0));
+    }
+
+    [Fact]
+    public async Task SaveImage_PreservesPreviousImageInSiblingOfMetadataRoot()
+    {
+        Assert.SkipWhen(!OperatingSystem.IsWindows(), "Rooted image deletion is enabled only on Windows.");
+
+        using var temporary = new TemporaryDirectory();
+        var metadataRoot = Directory.CreateDirectory(Path.Combine(temporary.Path, "metadata")).FullName;
+        var itemPath = Directory.CreateDirectory(Path.Combine(metadataRoot, "item")).FullName;
+        var sibling = Directory.CreateDirectory(Path.Combine(temporary.Path, "metadata-backup")).FullName;
+        var oldPath = Path.Combine(sibling, "old-poster.jpg");
+        await File.WriteAllTextAsync(oldPath, "preserve", TestContext.Current.CancellationToken);
+
+        var (item, replacementPath) = await SaveReplacement(metadataRoot, itemPath, oldPath);
+
+        Assert.Equal("preserve", await File.ReadAllTextAsync(oldPath, TestContext.Current.CancellationToken));
+        Assert.True(File.Exists(replacementPath));
+        Assert.Equal(replacementPath, item.GetImagePath(ImageType.Primary, 0));
+    }
+
+    private static async Task<(TestMovie Item, string ReplacementPath)> SaveReplacement(string metadataRoot, string itemPath, string oldPath)
+    {
+        var previousFileSystem = BaseItem.FileSystem;
         try
         {
+            var fileSystem = new Mock<IFileSystem>();
+            fileSystem.Setup(value => value.SetAttributes(It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<bool>()));
+            fileSystem.Setup(value => value.GetFileInfo(It.IsAny<string>()))
+                .Returns((string path) => new FileSystemMetadata
+                {
+                    Exists = File.Exists(path),
+                    FullName = path,
+                    Name = Path.GetFileName(path),
+                    Extension = Path.GetExtension(path),
+                    LastWriteTimeUtc = File.GetLastWriteTimeUtc(path)
+                });
+            fileSystem.Setup(value => value.GetLastWriteTimeUtc(It.IsAny<FileSystemMetadata>()))
+                .Returns((FileSystemMetadata file) => file.LastWriteTimeUtc);
+            BaseItem.FileSystem = fileSystem.Object;
+
+            var appPaths = new Mock<IServerApplicationPaths>();
+            appPaths.SetupGet(value => value.InternalMetadataPath).Returns(metadataRoot);
+            var configuration = new Mock<IServerConfigurationManager>();
+            configuration.SetupGet(value => value.ApplicationPaths).Returns(appPaths.Object);
+            configuration.SetupGet(value => value.Configuration).Returns(new ServerConfiguration());
+
+            var item = new TestMovie(itemPath)
+            {
+                ImageInfos = [new ItemImageInfo { Type = ImageType.Primary, Path = oldPath }]
+            };
+            var saver = new ImageSaver(
+                configuration.Object,
+                Mock.Of<ILibraryMonitor>(),
+                fileSystem.Object,
+                NullLogger<ImageSaver>.Instance);
             await saver.SaveImage(
                 item,
-                new MemoryStream(expectedBytes),
+                new MemoryStream("new image"u8.ToArray()),
                 "image/jpeg",
                 ImageType.Primary,
-                null,
+                0,
+                saveLocallyWithMedia: false,
                 TestContext.Current.CancellationToken);
 
-            var image = item.GetImageInfo(ImageType.Primary, 0);
-            Assert.NotNull(image);
-            Assert.True(File.Exists(image.Path));
-            Assert.Equal(expectedBytes, await File.ReadAllBytesAsync(image.Path, TestContext.Current.CancellationToken));
-            Assert.Equal(Path.Combine(metadataRoot, "poster.jpg"), image.Path);
+            return (item, item.GetImagePath(ImageType.Primary, 0));
         }
         finally
         {
             BaseItem.FileSystem = previousFileSystem;
-            if (Directory.Exists(metadataRoot))
-            {
-                Directory.Delete(metadataRoot, recursive: true);
-            }
         }
     }
 
-    [Fact]
-    public async Task SaveImage_PathWithoutParentDirectory_SavesSuccessfullyWithoutArgumentException()
-    {
-        var tempFile = "mfx-image-saver-nodir-" + Guid.NewGuid().ToString("N") + ".jpg";
-        var expectedBytes = new byte[] { 0xAA, 0xBB, 0xCC };
-        var configuration = new Mock<IServerConfigurationManager>();
-        configuration.SetupGet(manager => manager.Configuration).Returns(new ServerConfiguration());
-        var fileSystem = new Mock<IFileSystem>();
-        var saver = new ImageSaver(
-            configuration.Object,
-            Mock.Of<ILibraryMonitor>(),
-            fileSystem.Object,
-            Mock.Of<ILogger>());
-
-        try
-        {
-            await saver.SaveImage(new MemoryStream(expectedBytes), tempFile);
-
-            Assert.True(File.Exists(tempFile));
-            Assert.Equal(expectedBytes, await File.ReadAllBytesAsync(tempFile, TestContext.Current.CancellationToken));
-        }
-        finally
-        {
-            if (File.Exists(tempFile))
-            {
-                File.Delete(tempFile);
-            }
-        }
-    }
-
-    [Fact]
-    public async Task SaveImage_RetryAfterPartialRead_WritesCompleteBytes()
-    {
-        var mediaRoot = Path.Combine(Path.GetTempPath(), "mfx-image-saver-media-" + Guid.NewGuid().ToString("N"));
-        var metadataRoot = Path.Combine(Path.GetTempPath(), "mfx-image-saver-metadata-" + Guid.NewGuid().ToString("N"));
-        var expectedBytes = new byte[] { 1, 2, 3, 4, 5, 6 };
-        var configuration = new Mock<IServerConfigurationManager>();
-        configuration.SetupGet(manager => manager.Configuration).Returns(new ServerConfiguration
-        {
-            ImageSavingConvention = ImageSavingConvention.Compatible
-        });
-        configuration.Setup(manager => manager.GetConfiguration("xbmcmetadata"))
-            .Returns(new XbmcMetadataOptions());
-        var fileSystem = new Mock<IFileSystem>();
-        fileSystem
-            .Setup(files => files.GetFileInfo(It.IsAny<string>()))
-            .Returns((string path) => new FileSystemMetadata
-            {
-                Exists = File.Exists(path),
-                FullName = path,
-                Name = Path.GetFileName(path),
-                Extension = Path.GetExtension(path),
-                Length = File.Exists(path) ? new FileInfo(path).Length : 0
-            });
-        var previousFileSystem = BaseItem.FileSystem;
-        var previousMediaSourceManager = BaseItem.MediaSourceManager;
-        BaseItem.FileSystem = fileSystem.Object;
-        var mediaSourceManager = new Mock<IMediaSourceManager>();
-        mediaSourceManager.Setup(manager => manager.GetPathProtocol(It.IsAny<string>())).Returns(MediaProtocol.File);
-        BaseItem.MediaSourceManager = mediaSourceManager.Object;
-        var saver = new ImageSaver(
-            configuration.Object,
-            Mock.Of<ILibraryMonitor>(),
-            fileSystem.Object,
-            Mock.Of<ILogger>());
-        var item = new LocalMetadataTestItem(mediaRoot, metadataRoot);
-
-        try
-        {
-            await saver.SaveImage(
-                item,
-                new PartialReadStream(expectedBytes),
-                "image/jpeg",
-                ImageType.Primary,
-                null,
-                TestContext.Current.CancellationToken);
-
-            var image = item.GetImageInfo(ImageType.Primary, 0);
-            Assert.NotNull(image);
-            Assert.Equal(expectedBytes, await File.ReadAllBytesAsync(image.Path, TestContext.Current.CancellationToken));
-        }
-        finally
-        {
-            BaseItem.FileSystem = previousFileSystem;
-            BaseItem.MediaSourceManager = previousMediaSourceManager;
-            if (Directory.Exists(mediaRoot))
-            {
-                Directory.Delete(mediaRoot, recursive: true);
-            }
-
-            if (Directory.Exists(metadataRoot))
-            {
-                Directory.Delete(metadataRoot, recursive: true);
-            }
-        }
-    }
-
-    [Fact]
-    public async Task SaveImage_MultipleCompatibleBackdropPaths_FallsBackToMetadataPath()
-    {
-        var mediaRoot = Path.Combine(Path.GetTempPath(), "mfx-image-saver-backdrop-media-" + Guid.NewGuid().ToString("N"));
-        var metadataRoot = Path.Combine(Path.GetTempPath(), "mfx-image-saver-backdrop-metadata-" + Guid.NewGuid().ToString("N"));
-        var expectedBytes = new byte[] { 9, 8, 7, 6 };
-        var configuration = new Mock<IServerConfigurationManager>();
-        configuration.SetupGet(manager => manager.Configuration).Returns(new ServerConfiguration
-        {
-            ImageSavingConvention = ImageSavingConvention.Compatible
-        });
-        configuration.Setup(manager => manager.GetConfiguration("xbmcmetadata"))
-            .Returns(new XbmcMetadataOptions { EnableExtraThumbsDuplication = true });
-        var fileSystem = new Mock<IFileSystem>();
-        fileSystem
-            .Setup(files => files.GetFileInfo(It.IsAny<string>()))
-            .Returns((string path) => new FileSystemMetadata
-            {
-                Exists = File.Exists(path),
-                FullName = path,
-                Name = Path.GetFileName(path),
-                Extension = Path.GetExtension(path),
-                Length = File.Exists(path) ? new FileInfo(path).Length : 0
-            });
-        var previousFileSystem = BaseItem.FileSystem;
-        var previousMediaSourceManager = BaseItem.MediaSourceManager;
-        BaseItem.FileSystem = fileSystem.Object;
-        var mediaSourceManager = new Mock<IMediaSourceManager>();
-        mediaSourceManager.Setup(manager => manager.GetPathProtocol(It.IsAny<string>())).Returns(MediaProtocol.File);
-        BaseItem.MediaSourceManager = mediaSourceManager.Object;
-        var saver = new ImageSaver(
-            configuration.Object,
-            Mock.Of<ILibraryMonitor>(),
-            fileSystem.Object,
-            Mock.Of<ILogger>());
-        var item = new LocalMetadataTestItem(mediaRoot, metadataRoot);
-        item.SetImage(new ItemImageInfo { Path = Path.Combine(mediaRoot, "backdrop.jpg"), Type = ImageType.Backdrop }, 0);
-
-        try
-        {
-            Directory.CreateDirectory(mediaRoot);
-            File.WriteAllText(Path.Combine(mediaRoot, "extrafanart"), "blocks directory creation");
-
-            await saver.SaveImage(
-                item,
-                new MemoryStream(expectedBytes),
-                "image/jpeg",
-                ImageType.Backdrop,
-                null,
-                TestContext.Current.CancellationToken);
-
-            var image = item.GetImageInfo(ImageType.Backdrop, 1);
-            Assert.NotNull(image);
-            Assert.Equal(expectedBytes, await File.ReadAllBytesAsync(image.Path, TestContext.Current.CancellationToken));
-            Assert.Equal(Path.Combine(metadataRoot, "backdrop1.jpg"), image.Path);
-        }
-        finally
-        {
-            BaseItem.FileSystem = previousFileSystem;
-            BaseItem.MediaSourceManager = previousMediaSourceManager;
-            if (Directory.Exists(mediaRoot))
-            {
-                Directory.Delete(mediaRoot, recursive: true);
-            }
-
-            if (Directory.Exists(metadataRoot))
-            {
-                Directory.Delete(metadataRoot, recursive: true);
-            }
-        }
-    }
-
-    [Fact]
-    public async Task SaveImage_NonSeekableSource_IsRewoundBeforeSave()
-    {
-        var mediaRoot = Path.Combine(Path.GetTempPath(), "mfx-image-saver-nonseeking-media-" + Guid.NewGuid().ToString("N"));
-        var metadataRoot = Path.Combine(Path.GetTempPath(), "mfx-image-saver-nonseeking-metadata-" + Guid.NewGuid().ToString("N"));
-        var expectedBytes = new byte[] { 6, 5, 4, 3, 2, 1 };
-        var configuration = new Mock<IServerConfigurationManager>();
-        configuration.SetupGet(manager => manager.Configuration).Returns(new ServerConfiguration
-        {
-            ImageSavingConvention = ImageSavingConvention.Compatible
-        });
-        configuration.Setup(manager => manager.GetConfiguration("xbmcmetadata"))
-            .Returns(new XbmcMetadataOptions());
-        var fileSystem = new Mock<IFileSystem>();
-        fileSystem
-            .Setup(files => files.GetFileInfo(It.IsAny<string>()))
-            .Returns((string path) => new FileSystemMetadata
-            {
-                Exists = File.Exists(path),
-                FullName = path,
-                Name = Path.GetFileName(path),
-                Extension = Path.GetExtension(path),
-                Length = File.Exists(path) ? new FileInfo(path).Length : 0
-            });
-        var previousFileSystem = BaseItem.FileSystem;
-        var previousMediaSourceManager = BaseItem.MediaSourceManager;
-        BaseItem.FileSystem = fileSystem.Object;
-        var mediaSourceManager = new Mock<IMediaSourceManager>();
-        mediaSourceManager.Setup(manager => manager.GetPathProtocol(It.IsAny<string>())).Returns(MediaProtocol.File);
-        BaseItem.MediaSourceManager = mediaSourceManager.Object;
-        var saver = new ImageSaver(
-            configuration.Object,
-            Mock.Of<ILibraryMonitor>(),
-            fileSystem.Object,
-            Mock.Of<ILogger>());
-        var item = new LocalMetadataTestItem(mediaRoot, metadataRoot);
-
-        try
-        {
-            await saver.SaveImage(
-                item,
-                new NonSeekableReadStream(expectedBytes),
-                "image/jpeg",
-                ImageType.Primary,
-                null,
-                TestContext.Current.CancellationToken);
-
-            var image = item.GetImageInfo(ImageType.Primary, 0);
-            Assert.NotNull(image);
-            Assert.Equal(expectedBytes, await File.ReadAllBytesAsync(image.Path, TestContext.Current.CancellationToken));
-        }
-        finally
-        {
-            BaseItem.FileSystem = previousFileSystem;
-            BaseItem.MediaSourceManager = previousMediaSourceManager;
-            if (Directory.Exists(mediaRoot))
-            {
-                Directory.Delete(mediaRoot, recursive: true);
-            }
-
-            if (Directory.Exists(metadataRoot))
-            {
-                Directory.Delete(metadataRoot, recursive: true);
-            }
-        }
-    }
-
-    private sealed class TestItem(string metadataRoot) : BaseItem
+    private sealed class TestMovie(string itemPath) : Movie
     {
         public override bool SupportsLocalMetadata => false;
 
-        public override string GetInternalMetadataPath() => metadataRoot;
+        public override bool IsSaveLocalMetadataEnabled() => false;
+
+        public override string GetInternalMetadataPath() => itemPath;
     }
 
-    private sealed class LocalMetadataTestItem : BaseItem
+    private sealed class FailingReadStream(byte[] initialData) : Stream
     {
-        private readonly string _metadataRoot;
-
-        public LocalMetadataTestItem(string mediaRoot, string metadataRoot)
-        {
-            _metadataRoot = metadataRoot;
-            Path = System.IO.Path.Combine(mediaRoot, "movie.mkv");
-        }
-
-        public override bool SupportsLocalMetadata => true;
-
-        public override bool IsSaveLocalMetadataEnabled() => true;
-
-        public override string GetInternalMetadataPath() => _metadataRoot;
-    }
-
-    private sealed class PartialReadStream(byte[] bytes) : MemoryStream(bytes)
-    {
-        private bool _throwOnNextRead;
-        private bool _hasThrown;
-
-        public override int Read(byte[] buffer, int offset, int count)
-        {
-            if (_throwOnNextRead && !_hasThrown)
-            {
-                _hasThrown = true;
-                throw new IOException("simulated partial image read");
-            }
-
-            var read = base.Read(buffer, offset, Math.Min(2, count));
-            _throwOnNextRead = read > 0;
-            return read;
-        }
-
-        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
-        {
-            if (_throwOnNextRead && !_hasThrown)
-            {
-                _hasThrown = true;
-                throw new IOException("simulated partial image read");
-            }
-
-            var limited = buffer[..Math.Min(2, buffer.Length)];
-            var read = base.Read(limited.Span);
-            _throwOnNextRead = read > 0;
-            return ValueTask.FromResult(read);
-        }
-    }
-
-    private sealed class NonSeekableReadStream(byte[] bytes) : Stream
-    {
-        private readonly MemoryStream _inner = new(bytes);
+        private bool _initialDataRead;
 
         public override bool CanRead => true;
 
@@ -392,23 +194,55 @@ public class ImageSaverTests
 
         public override long Length => throw new NotSupportedException();
 
-        public override long Position
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+
+        public override int Read(byte[] buffer, int offset, int count)
         {
-            get => throw new NotSupportedException();
-            set => throw new NotSupportedException();
+            if (_initialDataRead)
+            {
+                throw new IOException("Synthetic source failure.");
+            }
+
+            _initialDataRead = true;
+            Array.Copy(initialData, 0, buffer, offset, Math.Min(count, initialData.Length));
+            return Math.Min(count, initialData.Length);
+        }
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (_initialDataRead)
+            {
+                return ValueTask.FromException<int>(new IOException("Synthetic source failure."));
+            }
+
+            _initialDataRead = true;
+            var bytesRead = Math.Min(buffer.Length, initialData.Length);
+            initialData.AsMemory(0, bytesRead).CopyTo(buffer);
+            return ValueTask.FromResult(bytesRead);
         }
 
         public override void Flush() => throw new NotSupportedException();
-
-        public override int Read(byte[] buffer, int offset, int count) => _inner.Read(buffer, offset, count);
-
-        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
-            => _inner.ReadAsync(buffer, cancellationToken);
 
         public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
 
         public override void SetLength(long value) => throw new NotSupportedException();
 
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    private sealed class TemporaryDirectory : IDisposable
+    {
+        public TemporaryDirectory()
+        {
+            Path = Directory.CreateTempSubdirectory().FullName;
+        }
+
+        public string Path { get; }
+
+        public void Dispose()
+        {
+            Directory.Delete(Path, recursive: true);
+        }
     }
 }

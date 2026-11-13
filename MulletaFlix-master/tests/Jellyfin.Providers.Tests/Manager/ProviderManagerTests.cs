@@ -189,8 +189,8 @@ namespace MulletaFlix.Providers.Tests.Manager
             serverConfigurationManager.Setup(i => i.Configuration)
                 .Returns(serverConfiguration ?? new ServerConfiguration());
 
-            libraryManagerMock ??= new Mock<ILibraryManager>(MockBehavior.Strict);
-            libraryManagerMock.Setup(i => i.GetLibraryOptions(It.IsAny<BaseItem>()))
+            var libraryManager = libraryManagerMock ?? new Mock<ILibraryManager>(MockBehavior.Strict);
+            libraryManager.Setup(i => i.GetLibraryOptions(It.IsAny<BaseItem>()))
                 .Returns(libraryOptions ?? new LibraryOptions());
 
             var providerManager = new ProviderManager(

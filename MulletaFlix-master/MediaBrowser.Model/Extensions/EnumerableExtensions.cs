@@ -27,23 +27,18 @@ namespace MediaBrowser.Model.Extensions
             return remoteImageInfos.OrderByDescending(i =>
                 {
                     // Image priority ordering:
-                    //  - Images that match the requested language, including its ISO-639 base code
-                    //  - TODO: Images that match the original language
+                    //  - Images that match the requested locale
+                    //  - Images that match the requested base language
                     //  - Images in English
                     //  - Images with no language
                     //  - Images that don't match the requested language
 
-                    if (string.Equals(requestedLanguage, i.Language, StringComparison.OrdinalIgnoreCase))
+                    if (IsLanguageMatch(i.Language, requestedLanguage))
                     {
-                        return 5;
+                        return string.Equals(NormalizeLanguageTag(i.Language), NormalizeLanguageTag(requestedLanguage), StringComparison.OrdinalIgnoreCase) ? 5 : 4;
                     }
 
-                    if (MatchesLanguage(requestedLanguage, i.Language))
-                    {
-                        return 4;
-                    }
-
-                    if (string.Equals(i.Language, "en", StringComparison.OrdinalIgnoreCase))
+                    if (IsLanguageMatch(i.Language, "en"))
                     {
                         return 3;
                     }
@@ -60,26 +55,53 @@ namespace MediaBrowser.Model.Extensions
         }
 
         /// <summary>
-        /// Checks whether an image language matches a requested language, accepting regional variants.
+        /// Checks whether an image language is the requested language, including regional variants.
         /// </summary>
-        /// <param name="requestedLanguage">The requested language, optionally including a region.</param>
         /// <param name="imageLanguage">The image language.</param>
-        /// <returns>True when both languages have the same ISO-639 language code.</returns>
-        public static bool MatchesLanguage(string requestedLanguage, string? imageLanguage)
+        /// <param name="requestedLanguage">The requested language.</param>
+        /// <returns><c>true</c> when both tags use the same language subtag.</returns>
+        public static bool IsLanguageMatch(string? imageLanguage, string? requestedLanguage)
         {
-            if (string.IsNullOrWhiteSpace(requestedLanguage) || string.IsNullOrWhiteSpace(imageLanguage))
+            if (string.IsNullOrWhiteSpace(imageLanguage) || string.IsNullOrWhiteSpace(requestedLanguage))
             {
                 return false;
             }
 
-            if (string.Equals(requestedLanguage, imageLanguage, StringComparison.OrdinalIgnoreCase))
+            var normalizedImageLanguage = NormalizeLanguageTag(imageLanguage);
+            var normalizedRequestedLanguage = NormalizeLanguageTag(requestedLanguage);
+
+            return string.Equals(normalizedImageLanguage, normalizedRequestedLanguage, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(
+                    normalizedImageLanguage.Split('-')[0],
+                    normalizedRequestedLanguage.Split('-')[0],
+                    StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// Combines a base language with its configured country when the language has no region or script subtag.
+        /// </summary>
+        /// <param name="language">The configured language.</param>
+        /// <param name="countryCode">The configured country code.</param>
+        /// <returns>A normalized language tag.</returns>
+        public static string NormalizeLanguageTag(string? language, string? countryCode)
+        {
+            if (string.IsNullOrWhiteSpace(language))
             {
-                return true;
+                return string.Empty;
             }
 
-            var requestedBaseLanguage = requestedLanguage.Split('-', 2)[0];
-            var imageBaseLanguage = imageLanguage.Split('-', 2)[0];
-            return string.Equals(requestedBaseLanguage, imageBaseLanguage, StringComparison.OrdinalIgnoreCase);
+            var normalizedLanguage = language.Trim().Replace('_', '-');
+            if (normalizedLanguage.Contains('-', StringComparison.Ordinal) || string.IsNullOrWhiteSpace(countryCode))
+            {
+                return normalizedLanguage;
+            }
+
+            return string.Concat(normalizedLanguage, "-", countryCode.Trim().ToUpperInvariant());
+        }
+
+        private static string NormalizeLanguageTag(string language)
+        {
+            return language.Replace('_', '-').Trim();
         }
     }
 }

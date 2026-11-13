@@ -586,7 +586,7 @@ public class SubtitleController : BaseMulletaFlixApiController
 
     private bool IsNotModified(string etag)
     {
-        return Request.IfNoneMatchMatches(etag);
+        return ConditionalRequestHelper.MatchesIfNoneMatch(Request, etag);
     }
 
     private ActionResult NotModifiedResult(string etag)
@@ -683,7 +683,7 @@ public class SubtitleController : BaseMulletaFlixApiController
             }
         }
 
-        if (Request.IfNoneMatchMatches(etag))
+        if (ConditionalRequestHelper.MatchesIfNoneMatch(Request, etag))
         {
             Response.Headers.ETag = etag;
             Response.Headers.CacheControl = "public, max-age=300";

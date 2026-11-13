@@ -15,8 +15,8 @@ namespace Jellyfin.Providers.Tests.Plugins.NartoDrama
     /// Live verification against the real NartoDrama site.
     /// </summary>
     /// <remarks>
-    /// Live requests require <c>MULLETAFLIX_RUN_LIVE_PROVIDER_TESTS=1</c> and must never gate a build.
-    /// Run this category on demand with <c>dotnet test --filter "Category=ExternalLive"</c>.
+    /// Tests are skipped by default and reach the public internet only when the explicit live-provider
+    /// environment switch is set.
     /// It exists because every other test in this folder uses a captured page, and a captured page
     /// cannot prove that the parser still reads what the site serves today.
     /// </remarks>
@@ -28,7 +28,7 @@ namespace Jellyfin.Providers.Tests.Plugins.NartoDrama
         [Fact]
         public async Task GetSeries_ReadsTheRealPageEndToEnd()
         {
-            ProviderLiveTestEnvironment.SkipUnlessEnabled();
+            LiveProviderIntegrationTestEnvironment.SkipUnlessEnabled();
             var client = CreateClient();
 
             var series = await client.GetSeriesAsync(Slug, CancellationToken.None);
@@ -59,7 +59,7 @@ namespace Jellyfin.Providers.Tests.Plugins.NartoDrama
         [Fact]
         public async Task Search_FindsTheSeriesByTitle()
         {
-            ProviderLiveTestEnvironment.SkipUnlessEnabled();
+            LiveProviderIntegrationTestEnvironment.SkipUnlessEnabled();
             var client = CreateClient();
 
             var matches = await client.SearchAsync("Abandonei o Rei dos Deuses no Altar", 12, CancellationToken.None);
@@ -75,7 +75,7 @@ namespace Jellyfin.Providers.Tests.Plugins.NartoDrama
         [Fact]
         public async Task Search_FindsTheSeriesFromAnAccentedTerm()
         {
-            ProviderLiveTestEnvironment.SkipUnlessEnabled();
+            LiveProviderIntegrationTestEnvironment.SkipUnlessEnabled();
             var client = CreateClient();
 
             // The catalogue folds accents into its slugs, and the search page accepts the accented
@@ -89,7 +89,7 @@ namespace Jellyfin.Providers.Tests.Plugins.NartoDrama
         [Fact]
         public async Task GetSeries_ReturnsNullForAnUnknownSlugWithoutGoingQuiet()
         {
-            ProviderLiveTestEnvironment.SkipUnlessEnabled();
+            LiveProviderIntegrationTestEnvironment.SkipUnlessEnabled();
             var client = CreateClient();
 
             Assert.Null(await client.GetSeriesAsync("isto-nao-existe-zzz", CancellationToken.None));

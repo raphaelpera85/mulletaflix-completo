@@ -1,182 +1,35 @@
+## Homologação da faixa Home de séries recentes — 2026-11-01 03:21 BRT
+
+BaseItemRepositoryLatestTvShowTests passou 8/8 em Release/.NET 10 contra MariaDB 11.4.4 descartável em 127.0.0.1:33127. O cenário integrado aplica IncludeItemTypes=Episode, IsVirtualItem=false e TopParentIds das bibliotecas visíveis, excluindo conteúdo de outra biblioteca. Sem a variável opt-in, a mesma classe havia executado 6 testes locais e ignorado 2 testes MariaDB; com a instância isolada, os dois foram executados.
+
+A instância de teste foi desligada pelo cliente administrativo; PID do processo de teste terminou e a porta 33127 ficou fechada. A porta operacional 3306 não foi acessada. A política da ferramenta bloqueou remoção recursiva da pasta de dados temporários, que permanece em %TEMP% sem credenciais. Não houve acesso ao banco de produção. EXPLAIN ANALYZE e latência em catálogo representativo continuam pendentes.
 # Testes de integração MariaDB
 
-## Rechecagem do log de deadlock — 2026-10-27 12:52 BRT
+## Atualização de vínculo de pessoa com mudança de capitalização — 2026-11-01
 
-O anexo é idêntico aos registros anteriores (SHA-256 `53030F76669CB3FF502062EFD09E4B536C64C3229339B3D23F59628F8F8577E2`). `ItemPersistenceServiceTests|ItemPersistenceDatabaseLockTests` passou 20/20 em Windows/.NET 10 Release. Três regressões de integração foram selecionadas, mas ignoradas porque esta rodada não configurou uma conexão MariaDB descartável; portanto não contam como validação integrada. A instalação foi conferida somente por metadados/hash da DLL 12.1.35; a fonte local contém a proteção, mas não se confirmou qual runtime produziu o log. O teste MariaDB de concorrência do mesmo item havia passado 1/1 às 08:19, em instância descartável. Banco operacional, produção, CI hospedada e instalação não foram alterados/validados nesta rechecagem.
+`UpdatePeople_RoleCasingChange_UpdatesExistingMapping` cobre o conflito entre comparação ordinal em memória e collation MariaDB ao atualizar `Role`, que integra a chave primária. O repositório remove o vínculo antigo dentro da transação, salva a exclusão e só então insere a chave atualizada. O projeto compilou em Release/.NET 10; os três testes `UpdatePeople_*` foram descobertos e ignorados porque `MULLETAFLIX_TEST_MARIADB_CONNECTION_STRING` está ausente. A correção ainda requer execução contra MariaDB descartável; nenhuma base operacional foi acessada.
 
-### Concorrência determinística entre refresh de imagem e exclusão — 2026-10-26 21:15 BRT
+## Retry de deadlock com transação explícita — 2026-11-01
 
-`DeleteItem_ConcurrentWithBlockedImageRefresh_CompletesWithoutDeadlock` segura
-o advisory lock da stripe do item em uma sessão MariaDB, confirma que
-`SaveImagesAsync` está bloqueado em `GET_LOCK`, só então inicia `DeleteItem` e
-verifica que ambas as operações aguardam. Ao liberar a stripe, espera as duas
-concluírem e confirma que item e imagens foram removidos. Em MariaDB 11.4.4
-descartável, Release recompilado passou 3/3 junto com os testes separados de
-espera de SaveImagesAsync e DeleteItem. A instância local usou somente
-127.0.0.1:33259, foi encerrada e a porta fechou; a porta operacional 3306 não
-foi acessada. O datadir sintético temporário permanece porque remoção recursiva
-foi bloqueada pela ferramenta. Esta prova local não correlaciona o log antigo
-com um binário, nem substitui carga prolongada, CI hospedada ou validação de
-produção.
+`JellyfinDbContextTransactionRetryTests` simula o erro MariaDB 1213 no comportamento de `SaveChanges`: dentro de uma transação explícita, a exceção deve escapar sem repetir apenas o save; sem transação explícita, o retry local permanece. Os quatro testes focais passaram em Windows/.NET 10 Release usando SQLite e uma exceção MariaDB simulada. Isso não substitui execução contra MariaDB real; os testes de `PeopleRepository` e as regressões transacionais MariaDB permanecem opt-in via `MULLETAFLIX_TEST_MARIADB_CONNECTION_STRING`.
 
-### Reinício do MariaDB durante persistência de imagens — 2026-10-26
+`OptimisticLockBehavior` deve propagar falhas após a política de retry, inclusive violações permanentes que não correspondem ao filtro de bloqueio SQLite. Use `Execute`/`ExecuteAsync`, não `ExecuteAndCapture`, a menos que o resultado capturado seja inspecionado e relançado; descartar `PolicyResult` faria `SaveChanges` aparentar sucesso sem persistir. Testes de contrato síncrono e assíncrono cobrem essa propagação.
 
-O job `user-mariadb-linux-tests` valida recuperação após interrupção do processo
-durante `SaveImagesAsync`. O teste cria um gatilho `SLEEP` no schema exclusivo e
-grava um marcador somente quando o `DELETE` está bloqueado. O script confirma a
-identidade única do container MariaDB 11.4 pela imagem e porta publicada 33099,
-encerra e inicia esse mesmo container, espera `mariadb-admin ping` e grava um
-segundo marcador. O teste só aprova se o restart foi confirmado e a imagem nova
-ficou persistida como conjunto único. Os marcadores ficam no diretório temporário
-do runner; o container tem datadir efêmero do job. Nenhum endpoint configurado
-arbitrariamente pode ser reiniciado.
+## Persistência de metadados relacionados em lotes — 2026-11-01
 
-`SaveImagesAsync` permite até dez tentativas para falhas de conexão, com o atraso
-linear já existente; deadlock e lock timeout (1205/1213) continuam limitados a
-três tentativas. Os unitários focados passaram 35/35. Na preparação inicial, a
-integração compilou, mas foi ignorada por ausência de endpoint configurado; a
-execução real local foi concluída depois e está registrada na seção “Gate de
-reinício do processo MariaDB”. O resultado hospedado ainda aguarda CI.
+`ServerPersistenceMariaDbTests.SaveItems_UpdatingProvidersAcrossDeleteBatchBoundary_RewritesEveryProvider`
+semeia providers antigos para 1.001 itens, atualiza os valores e confirma que todos
+os novos registros existem sem os antigos. Execute contra uma instância MariaDB
+descartável conforme a variável opt-in descrita abaixo. A validação focal final
+passou 1/1 em MariaDB 11.4.4; o log de consultas confirmou dois comandos `DELETE`
+para dois chunks. O teste de 8 itens mediu redução de 8 para 1 `DELETE`. Nenhum
+banco de produção foi utilizado.
 
-### Suíte de persistência de imagens — 2026-10-26 15:37 BRT
+## Regressão local de inicialização — 2026-10-29
 
-`ServerPersistenceMariaDbTests` passou 23/24 em Windows/.NET 10 Release contra
-MariaDB 11.4.4 descartável (`max_connections=256`): 23 aprovados, 1 ignorado,
-zero falhas. O skip é o cenário de restart, porque esta execução não recebeu os
-marcadores do harness; o reinício real durante `DELETE` já passou 1/1 em execução
-separada. O processo de teste foi validado e encerrado; a porta 33159 fechou e a
-instância 3306/PID 31236 permaneceu intocada. O log detalhado foi mantido em
-`%TEMP%\mfx-mariadb-restart-local\server-persistence-suite.log`.
+`MariaDbDataDirectoryInitializationTests` e `MariaDbStartupMutexLeaseTests` passaram 9/9 em Windows/.NET 10 Release; `Jellyfin.Server.Tests` completo passou 95/95. Esses são testes unitários de filesystem e mutex do gerenciador, sem instância MariaDB; não validam inicialização de daemon, migrations ou conexão real. Para integração com banco, use exclusivamente uma instância MariaDB descartável e `MULLETAFLIX_TEST_MARIADB_CONNECTION_STRING` conforme as instruções abaixo. MariaDB é o único banco relacional operacional; nenhum servidor MySQL separado é usado.
 
-A última execução hospedada observada está no SHA remoto antigo e terminou sem
-runner/steps; portanto não valida este checkout. Escrita/`DELETE` sob carga,
-upgrade de schema sob carga, runtime instalado e produção seguem pendentes.
-
-### Upgrade da migração de proveniência de imagem — 2026-10-26
-
-`LatestImageProvenanceMigration_PreservesExistingImageRows` cria uma imagem no
-schema atual, volta à migração imediatamente anterior
-(`20260926050701_DropUnusedFullTextSearchIndex`), reaplica
-`20261022212236_AddRemoteImageProvenance` e confirma que o caminho da imagem
-continua persistido e que as colunas novas ficam nulas para os registros antigos.
-O caso passou 1/1 em MariaDB 11.4.4 descartável. A classe
-`ServerPersistenceMariaDbTests` passou 24/25 (24 aprovados, 1 skip esperado do
-restart que exige marcadores, zero falhas) em 42 s. Processo e datadir exclusivos
-foram descartados/encerrados; a instância operacional 3306 não foi acessada.
-
-O startup (`Program`) aguarda `CoreInitialisation` antes de `InitializeServices`,
-então executar o schema upgrade com tráfego normal da aplicação não representa
-o ciclo suportado. Permanecem relevantes a migração de dados existentes, o teste
-de restart isolado, carga de escrita/`DELETE` no runtime, CI hospedada e runtime/
-produção instalados.
-
-### Benchmark sintético do índice de imagens — 2026-10-26
-
-Em MariaDB 11.4.4 descartável, foi comparada a consulta seletiva por `ItemId`
-em uma tabela sintética com 100.000 linhas e quatro imagens do item consultado.
-`mysqlslap` executou cinco rodadas de 1.000 consultas sequenciais: com a chave
-primária composta `(ItemId, ImageType)`, média 0,068 s por rodada (mín. 0,062;
-máx. 0,079); após remover a chave, média 28,809 s (mín. 27,547; máx. 31,547).
-O plano mudou de `ref`/estimativa 4 para `ALL`/estimativa 99.881, cerca de 423
-vezes mais tempo neste experimento. A tabela e o schema eram sintéticos e foram
-descartados; a instância ficou em loopback/33159 e foi encerrada. Este é um
-benchmark de uma consulta e um cliente, não representa concorrência, operação
-`DELETE`, hardware/carga de produção ou impacto global do índice.
-
-### Gate de reinício do processo MariaDB — 2026-10-26
-
-`MariaDbTestEnvironment.Validate` restringe o endpoint a loopback e porta não
-padrão, mas não comprova propriedade/isolamento do processo. Por isso o caso de
-restart nunca deve parar o endpoint apenas porque a connection string aponta
-para loopback. O gate CI identifica o container MariaDB 11.4 exclusivo do job,
-porta 33099, e reinicia esse mesmo container.
-
-Em 2026-10-26, o caso `SaveImagesAsync_RetriesAfterMariaDbProcessRestartDuringDelete`
-também passou 1/1 localmente contra MariaDB 11.4.4 em processo e datadir
-descartáveis, bind `127.0.0.1:33159`. O runner confirmou PID, executável,
-datadir e listener antes de interromper somente esse processo durante o trigger
-`DELETE`; após reinício e readiness, `SaveImagesAsync` concluiu e a imagem nova
-foi persistida. A porta 33159 foi fechada ao final. A porta operacional 3306,
-PID 31236, não foi acessada nem alterada. A execução hospedada no GitHub Actions
-e os cenários de carga/esquema continuam pendentes.
-
-## Estado consolidado das fixtures e da CI — 2026-10-26 11:55 BRT
-
-Auditoria dos callsites MariaDB confirmou o padrão nas fixtures `MariaDbFixture`,
-`UsersMariaDbTestDatabase`, `SqliteToMariaDbMigrationTests`,
-`ServerPersistenceMariaDbTests`, `JellyfinApplicationFactory` e
-`BackupRestoreMariaDbTests`: a conta administrativa provisiona/remove schemas e
-usuários; operações da aplicação usam credenciais limitadas aos schemas
-descartáveis. O serviço root do workflow é efêmero e serve ao bootstrap das
-fixtures. As anotações históricas abaixo descrevem o estado na data de cada
-auditoria; pendências de fixtures foram reconciliadas pelas evidências de
-10:32–11:48.
-
-Consulta GitHub Actions em 26/10 confirmou que a última CI remota visível ainda
-é o run `39608614450`, SHA `d51f4f38d2b4148ab49394c001567ad273bd57aa`, enquanto
-o checkout local está em `64a33dcf5595fb6f429c65206be20dbdd4ae0bd0`. Os 13 jobs
-encerraram em 3–4 segundos com `steps: null` e sem `logs_url`; nenhum comando
-de teste aparece como executado. Isso é falha de execução/alocação do runner,
-sem causa interna confirmada, e não resultado de teste do código atual. WSL e
-Docker não estão disponíveis neste host. CI Linux do checkout atual permanece
-pendente.
-
-### Restore/backup com identidade de aplicação restrita — 2026-10-26
-
-`BackupRestoreMariaDbTests` provisiona os schemas e uma conta aleatória com admin;
-restore, contextos do plugin IntroSkipper e participante independente usam a
-conta limitada aos schemas de fixture. O teste confirma que `CREATE DATABASE`
-externo é negado. Bootstrap e teardown usam admin. Os testes de replay após
-terminação do processo e restore de linhas passaram 2/2, repetidos duas vezes,
-em Windows/.NET 10 Release contra MariaDB 11.4.13 autenticado e descartável em
-`127.0.0.1:33146`. O job CI já seleciona ambos; sua conta root existe somente no
-serviço MariaDB efêmero para provisionamento. Processo encerrado, porta fechada;
-execução hospedada Linux deste checkout ainda pendente. Nenhum banco operacional
-foi acessado.
-
-### Fixture MariaDB do plugin IntroSkipper com identidade restrita — 2026-10-26
-
-`MariaDbFixture` recria o schema fixo do plugin com a conta administrativa e cria uma identidade de aplicação aleatória. A identidade recebe grants somente em `mulletaflix_introskipper`, aceita conexão apenas de `127.0.0.1`, executa inicialização e operações EF, e não pode criar banco externo (MariaDB 1044). Metadados de tabelas e teardown de usuário usam bootstrap administrativo. `IntroSkipper.Integration.Tests` passou 61/61 em Windows/.NET 10 Release contra MariaDB 11.4.13 descartável em `127.0.0.1:33144`; o listener foi encerrado.
-
-Na mesma instância, `BillingDatabaseTests|UserManagerNormalizedUsernameTests` passou 31/32; um caso ignorado exige `@@lower_case_table_names == 0`. Os grants dessas fixtures também estão limitados a `127.0.0.1` e ao schema do teste. Uma primeira execução do plugin revelou divergência entre host do usuário e host do GRANT; o grant foi alinhado e a suíte completa repetida com sucesso. Sem banco operacional, release ou publicação remota.
-
-Auditoria estática confirmou que `SqliteToMariaDbMigrationTests` passa credenciais administrativas para DDL e gravação da migração; privilégio mínimo é viável por schema, mas a fixture ainda não foi migrada. `BackupRestoreMariaDbTests` e bootstrap CI seguem pendentes.
-### Fixture de usuários/cobrança com identidade de schema restrita — 2026-10-26
-
-`UsersMariaDbTestDatabase` cria um schema e um usuário aleatórios usando a identidade administrativa descartável; `UsersDbContext` recebe somente grants nesse schema. O teste `ApplicationIdentity_CannotCreateAnotherDatabase` confirma a negação de `CREATE DATABASE` global. Em MariaDB 11.4.13 descartável, Windows/.NET 10 Release, `BillingDatabaseTests|UserManagerNormalizedUsernameTests` passou 31/32; o único ignorado requer `@@lower_case_table_names == 0`. A instância foi encerrada, porta 33142 fechada. A fixture não cobre o bootstrap CI nem outras fixtures.
-
-### Ferramenta SQLite→MariaDB com credencial limitada — 2026-10-26
-
-`SqliteToMariaDbMigrationTests` cria uma identidade aleatória de host `127.0.0.1`. A conta administrativa cria o schema-alvo e concede grants somente nele; ferramenta de migração e contextos de verificação usam a identidade restrita. Os casos dry-run e arquivo de origem ausente continuam sem criar schema. O teardown administrativo remove schema e usuário. `IntroSkipper.Integration.Tests` completo passou 61/61 em MariaDB 11.4.13 descartável, Windows/.NET 10 Release, `127.0.0.1:33145`; processo encerrado e porta fechada. Não acessou banco operacional. Bootstrap CI e `BackupRestoreMariaDbTests` seguem pendentes.
-### Host HTTP de integração com identidade restrita — 2026-10-26
-
-`MulletaFlixApplicationFactory` usa a conta administrativa apenas para provisionar
-schema, usuário e grants. O host recebe um usuário aleatório com privilégios nos
-dois bancos necessários: o schema principal descartável e o schema fixo
-`mulletaflix_introskipper`, exigido pelo plugin. O teste de fronteira nega
-`CREATE DATABASE` fora desses schemas. O teardown remove schema principal e
-usuário; o schema compartilhado do plugin permanece até o descarte da instância
-MariaDB, pois outros hosts de teste podem usá-lo. Em MariaDB 11.4.13 descartável,
-Windows/.NET 10 Release, `Jellyfin.Server.Integration.Tests` passou 145/145 em
-`127.0.0.1:33140`; zero skips/falhas. Isso valida esse host HTTP, não outras
-fixtures nem o bootstrap administrativo do CI. Nenhum banco operacional foi
-acessado.
-
-### Conta de aplicação limitada à persistência — 2026-10-26
-
-`ServerPersistenceMariaDbTests` usa a conexão administrativa apenas para criar
-um schema e um usuário aleatórios. A aplicação, migrations e bootstrap de
-usuários conectam como esse usuário, com permissões limitadas a
-`<schema-descartável>.*`; um teste confirma que ele não consegue criar outro
-schema. O teardown remove schema e usuário. Em MariaDB 11.4.13 descartável,
-Windows/.NET 10 Release, a suíte passou 19/19 em `127.0.0.1:33137`. Isso valida
-somente esta fixture: outras suítes e o bootstrap do CI ainda podem usar a conta
-administrativa e não foram convertidos nesta mudança. Nenhum banco operacional
-foi acessado.
-
-## Verificação autenticada — 2026-10-26
-
-MariaDB 11.4.13 descartável em `127.0.0.1:33099`, inicializada com senha root aleatória e grants ativos, passou no ping TCP autenticado. Os filtros MariaDB do workflow passaram: `UserManagerNormalizedUsernameTests|BillingDatabaseTests` 30 aprovados, 1 ignorado porque exige `@@lower_case_table_names == 0`, 0 falhas; `IntroSkipper.Integration.Tests` selecionado passou 16/16. A conexão usa root, portanto não valida privilégios mínimos da aplicação nem os demais testes de integração. A instância foi encerrada e a porta fechada. Esta rodada Windows não substitui o job Linux hospedado.
+`MariaDbFixtureCleanupTests` passou 5/5 e `JellyfinApplicationFactoryCleanupTests` passou 4/4. Simulam falhas de descarte/remoção e confirmam que a limpeza tenta todas as ações e preserva a exceção inicial. Não iniciam MariaDB; a variável de integração `MULLETAFLIX_TEST_MARIADB_CONNECTION_STRING` estava ausente e nenhuma suíte de banco foi executada neste lote.
 
 Os testes de integração que criam ou removem schemas só usam MariaDB quando
 `MULLETAFLIX_TEST_MARIADB_CONNECTION_STRING` está configurada. Sem a variável,
@@ -329,6 +182,16 @@ resultados TRX não expõem o código final do processo; ele não foi recuperado
 após a sessão de execução desaparecer, então não se afirma exit code 0. Os
 skips com MariaDB foram explicados pela ausência de
 `MULLETAFLIX_TEST_MARIADB_CONNECTION_STRING`; nenhum banco real foi sondado.
+
+### Retry integral de `SaveImagesAsync` em lock wait
+
+`ServerPersistenceMariaDbTests.SaveImagesAsync_RetriesWholeTransactionAfterMariaDbLockWaitTimeout` mantém uma transação independente com `SELECT ... FOR UPDATE` sobre a imagem antiga, observa o erro 1205 e o log de retry, libera o lock e confirma que a repetição persiste a nova imagem. O teste altera `innodb_lock_wait_timeout` apenas na instância explicitamente configurada para integração, restaura o valor anterior e descarta somente o pool daquela conexão. A fixture rejeita `:3306` e hosts não-loopback.
+
+Validação em 2026-11-01: focal 1/1; `ServerPersistenceMariaDbTests` 23/23 no Windows/.NET 10 Release contra MariaDB 11.4.4 descartável em `127.0.0.1:33143`; focal repetido após restringir `ClearPool` para 1/1. A instância foi encerrada. O datadir temporário permaneceu porque o executor bloqueou exclusão recursiva; a porta de produção 3306 não foi acessada. A cobertura não inclui deadlock 1213 ou commit ambíguo.
+
+### Snapshot atualizado após espera pelo lock de item
+
+`ServerPersistenceMariaDbTests.SaveImagesAsync_UsesLatestImagesAfterWaitingForConcurrentSaveItems` pausa a revarredura após adquirir o lock, inicia `SaveImagesAsync`, adiciona imagem ao mesmo objeto enquanto a persistência aguarda e verifica que o conjunto salvo contém essa imagem. O caso compilou localmente, mas foi ignorado por falta de `MULLETAFLIX_TEST_MARIADB_CONNECTION_STRING`. A job MariaDB/Linux deve executá-lo; compilação e skip não validam o comportamento.
 `Server.Implementations.Tests` teve 1.508 aprovados/64 ignorados e também incluiu
 testes opt-in MariaDB/Mongo. Não foram executados 198 casos MariaDB opt-in e 24
 casos Mongo opt-in. A classe `DramaFindsLiveIntegrationTests` foi excluída para
@@ -386,73 +249,246 @@ commit `3b45fb5ecf849d71fe0807d8688559e89cd9ff17`; contrato 175/175. Vercel
 Production `dpl_DVwkcQ12uqQCA32nxUcqkPgEsroM` está `READY`; endpoint público
 HTTP 200 confirmou o evento e preservou o snapshot amplo 5.099/5.334.
 
-### Lock de exclusão em sessão MariaDB distinta — 2026-10-25
+## Runtime LTS alinhado — 2026-10-28
 
-O job `user-mariadb-linux-tests` em `.github/workflows/ci.yml` executa o teste
-`DeleteItem_WaitsForDatabaseAdvisoryLockHeldByAnotherSession` junto às
-regressões MariaDB de persistência e restore. O teste usa o serviço MariaDB
-descartável loopback/33099 do job. Ele verifica que `DeleteItem` espera pela
-stripe mantida por outra sessão e conclui a exclusão após a liberação do lock.
-A mudança do workflow e o contrato local não provam execução hospedada; o run
-Ubuntu precisa terminar verde antes de declarar cobertura CI. Consulta à API
-GitHub em 25/10/2026 confirmou que os runs mais recentes ainda são CI
-39608614450 e Release 39608677913, ambos falhos em 21/10/2026.
+Os empacotadores Windows/portátil e o serviço MariaDB do job de integração CI estão pinados em MariaDB 11.4.13. Validação isolada Windows/.NET 10: o ZIP oficial foi comparado ao SHA-256 publicado (`d62986d433eeebfde218560b276103831604a61e929e87f1a17f5aebd80257e2`), `SELECT VERSION()` retornou `11.4.13-MariaDB` e `IntroSkipper.Integration.Tests` passou 47/47 em `127.0.0.1:33159`. A instância temporária foi encerrada e a porta ficou fechada. A execução não valida CI/Linux, instalação, produção ou os pacotes completos. A configuração EF `MariaDbServerVersion(11.4.2)` continua a descrever compatibilidade de recursos da série MariaDB, não o patch empacotado.
 
-Em 25/10/2026, esse teste também passou 1/1 em MariaDB 11.4.4 descartável no
-Windows, loopback `127.0.0.1:33128`, usando .NET 10 Release. O processo de teste
-foi encerrado e a porta descartável fechou; a instância operacional em 3306 não
-foi consultada. Essa evidência não substitui o job Ubuntu hospedado, ainda sem
-execução confirmada para esta alteração.
-# Revalidação do save concorrente de imagens — 2026-10-26 05:59 BRT
+### Regressão de persistência idempotente de imagens — 2026-10-29
 
-Em Windows/.NET 10 Release, três testes MariaDB descartáveis passaram: refreshes concorrentes do mesmo item preservam um conjunto completo de imagens, metadados e imagens podem ser persistidos concorrentemente, e `SaveImagesAsync` espera pelo advisory lock mantido por outra sessão. Execução em MariaDB 11.4.13 loopback `127.0.0.1:33099`; o serviço foi iniciado com `--skip-grant-tables`, portanto autenticação não foi validada. As instâncias MariaDB e MongoDB de teste foram encerradas; os endpoints operacionais não foram consultados.
+Execute o teste integrado `ServerPersistenceMariaDbTests.SaveItems_RescanningUnchangedImages_PreservesRowsAndOnlyReplacesChangedMetadata` no projeto `tests/IntroSkipper.Integration.Tests` com `MULLETAFLIX_TEST_MARIADB_CONNECTION_STRING` apontando para MariaDB descartável em loopback e porta não padrão. O cenário exige que uma revarredura idêntica preserve os IDs das linhas e que mudança de idioma substitua o metadado. Sem a variável, o caso deve ser ignorado; esse resultado não comprova o comportamento no banco.
 
-### Plano seletivo de consulta de imagens — 2026-10-26
+Em 2026-10-29, o teste passou 1/1 em Windows/.NET 10 contra MariaDB 11.4.4 iniciado com datadir exclusivo sob Temp e porta loopback dinâmica. A instalação local do servidor não foi usada; a instância e o datadir temporários foram encerrados e removidos.
 
-`ServerPersistenceMariaDbTests` passou 22/22 em Windows/.NET 10 Release com MariaDB 11.4.4 descartável em `127.0.0.1:33159`, configurada com `max_connections=256`. O teste `SaveImagesAsync_UsesCompositeItemImageIndexForSelectiveLookup` adiciona 2.048 linhas não relacionadas e confirma via `EXPLAIN` o índice `IX_BaseItemImageInfos_ItemId_ImageType`, com estimativa de no máximo quatro linhas. A execução inicial completa excedeu o limite padrão de conexões; a repetição com capacidade ajustada passou. Serviço operacional na porta 3306 não foi usado; o servidor descartável foi encerrado. Isso valida o plano do cenário, não benchmark ou carga de produção.
+### Regressão de tipos de trailer durante varredura — 2026-10-29
 
-### Persistência funcional sem índice de imagens — 2026-10-26
+`ServerPersistenceMariaDbTests.SaveItems_RescanningTrailerWithSameTypes_PreservesTheStoredTypeSet` valida a persistência real dos tipos de trailer durante revarredura. Em 2026-10-29, passou 1/1 contra MariaDB 11.4.4 descartável, iniciado em loopback e porta dinâmica não padrão. Triggers de auditoria confirmaram zero `INSERT`/`DELETE` quando os tipos equivalentes chegam em ordem invertida; após alterar a coleção, os triggers registraram gravações e o conjunto novo persistiu corretamente. O processo foi encerrado e a porta ficou fechada. A unidade `TrailerTypeCollectionsMatch` passou 1/1, `ItemPersistenceServiceTests` passou 29/29 em Release e `dotnet format whitespace --verify-no-changes` passou para o projeto de integração. Datadirs temporários de teste permanecem em Temp após a remoção recursiva ter sido bloqueada pela política local. MariaDB é a única base relacional operacional.
 
-`ServerPersistenceMariaDbTests` passou 23/23 em Windows/.NET 10 Release contra MariaDB 11.4.4 descartável em `127.0.0.1:33159` (`max_connections=256`). O novo caso remove a FK e o índice composto somente no schema aleatório do fixture, mantém 2.048 imagens de itens inexistentes e confirma `EXPLAIN type=ALL` sem chave. `SaveImagesAsync` ainda persistiu o conjunto esperado de duas imagens. A estimativa de linhas não atingiu o limite arbitrário de 2.048; o teste usa `type=ALL` e chave nula como critério determinístico. Porta 3306 não acessada; processo de teste encerrado. Isso prova comportamento funcional e plano de varredura, não latência ou carga de produção.
+## Execução por fatias e regressão ampla — 2026-10-29
 
-## Revalidação concorrente da persistência de imagens — 2026-10-26 15:57 BRT
+Durante mudanças de persistência, execute primeiro o projeto e filtro focais. Exemplo já validado:
 
-O log anexado tem SHA-256 `53030F76669CB3FF502062EFD09E4B536C64C3229339B3D23F59628F8F8577E2`, igual ao incidente já registrado. Ele não fornece PID/assembly nem desfecho dos retries. `ItemPersistenceServiceTests` passou 35/35 em Windows/.NET 10 Release. `ServerPersistenceMariaDbTests` passou 24 aprovados, 1 ignorado e 0 falhas/25 contra MariaDB 11.4.4 descartável, porta 33219. Foram executados os testes concorrentes entre `SaveImagesAsync`/`SaveItems`, múltiplos stripes e `DeleteItem`. O único skip requer marcadores do harness de restart, aprovado separadamente 1/1. A instância foi criada com datadir e processo exclusivos, validada por PID/executável/datadir e encerrada; porta 33219 fechada. MariaDB operacional 3306 não acessado.
+```powershell
+dotnet test tests/Jellyfin.Server.Implementations.Tests/Jellyfin.Server.Implementations.Tests.csproj --no-restore -c Release --filter FullyQualifiedName~ItemPersistenceServiceTests
+```
 
-Build produziu avisos existentes `xUnit1051` e `SA1402`, sem falhas. Nenhum código de runtime mudou nesta reexecução. O resultado valida o checkout local, não o runtime que gerou o log nem produção. CI hospedada, runtime instalado e produção seguem pendentes; homologação formal 2/7 (28,6%), sem crédito ou release. Mapa técnico conferido: nenhum módulo, API, classe, dependência ou fluxo mudou. Ver [[Sessões/2026-10-26-MulletaFlix-t56-concurrent-image-persistence-rerun-1557]].
+Para Nebula Python, use o venv do repositório e rode a partir do diretório do módulo:
 
-## Regressão ampla do servidor — 2026-10-26 16:10 BRT
+```powershell
+Set-Location Tools/NebulaPython
+.venv/Scripts/python.exe -m pytest tests -q
+```
 
-dotnet test da solution em Windows/.NET 10 Release terminou exit 0 na repetição no-build/no-restore: 5.379 aprovados, 96 ignorados, 0 falhas/5.475 em 15 projetos. O filtro FullyQualifiedName!~Integration excluiu os testes dos dois projetos Integration; integrações MariaDB/Mongo não recebem crédito. A execução fresh anterior retornou exit 1 e a causa não foi isolada. Esta evidência é do checkout local; não prova runtime/produção nem CI hospedada. Formal 2/7, sem release. Ver [[Sessões/2026-10-26-MulletaFlix-server-regression-1610]].
+Não use os skips de dependências externas como aprovação. Como gate amplo, a solução Release local concluiu sem falhas; os 29 testes integrados opt-in MariaDB foram ignorados na execução sem endpoint descartável. Nebula Python passou 672/672. A solução demorou vários minutos, com Providers levando 3m27s; as execuções focais de ItemPersistenceService foram inferiores a 10s. A decomposição de testes externos lentos deve ocorrer sem enfraquecer assertions nem transformar validação externa em mock no gate de homologação.
 
-O contrato do status de homologação passou 292/292 e o JSON parseou; a porta local 4173 não tinha listener, portanto o HTML servido/renderizado não foi visualmente verificado. Sem publicação remota.
+### Limite da execução opt-in MariaDB — 2026-10-29
 
-## Regressão compilada — 2026-10-26 16:23 BRT
+A tentativa de rodar toda a suíte integrada com `MULLETAFLIX_TEST_MARIADB_CONNECTION_STRING` foi bloqueada pela política local antes do início de `dotnet test`. Não houve aprovação nova; a instância descartável foi encerrada e sua porta dinâmica ficou fechada.
 
-Repetição fresh dotnet test MulletaFlix.sln --configuration Release --no-restore --filter FullyQualifiedName!~Integration terminou exit 0. Server.Implementations.Tests passou 1.693/1.786 (93 ignorados); Api.Tests 789/792 (3 ignorados). Os projetos Integration tiveram zero casos selecionados pelo filtro. Uma execução fresh anterior havia retornado exit 1 sem diagnóstico preservado; este rerun encerrou com sucesso. Evidência Windows/local; MariaDB/Mongo opt-in, Linux/macOS, CI hospedada, runtime e produção continuam pendentes. Formal 2/7, sem release. Ver [[Sessões/2026-10-26-MulletaFlix-server-regression-compiled-1623]].
+### Providers rápido sem integrações externas — 2026-10-29
 
-## Rechecagem do log repetido de deadlock — 2026-10-26 16:28 BRT
+Comando validado para ciclo local rápido:
 
-O anexo SHA-256 `53030F76669CB3FF502062EFD09E4B536C64C3229339B3D23F59628F8F8577E2` é byte a byte igual aos registros anteriores. `ItemPersistenceServiceTests|ItemPersistenceDatabaseLockTests` recompilou em Windows/.NET 10 Release e passou 50/50. Nesta sessão a integração MariaDB não foi executada; o processo operacional MariaDB em 3306 foi apenas identificado e não acessado. O assembly do servidor não existe no caminho esperado `C:\Program Files\MulletaFlix\Server\Jellyfin.Server.Implementations.dll`; portanto não foi possível correlacionar o log com o runtime atualmente instalado. Fonte local segue com stripe por item e `GET_LOCK` antes da transação. Nenhuma alteração de runtime; formal 2/7, sem crédito ou release. Ver [[Sessões/2026-10-26-MulletaFlix-image-deadlock-log-recheck-1628]].
+```powershell
+dotnet test tests/Jellyfin.Providers.Tests/Jellyfin.Providers.Tests.csproj --configuration Release --no-build --no-restore --filter 'FullyQualifiedName!~Integration'
+```
 
-CI remota verificada nesta rechecagem: últimos runs listados em 21/10/2026 no SHA d51f4f38 falharam; jobs de build do servidor e validação da release não reportam steps. Não prova falha do checkout atual nem motivo do runner.
+Resultado: 823/823 aprovados em 6 segundos no Windows/.NET 10. O filtro parcial `FullyQualifiedName!~DramaFindsLiveIntegration` deixa outras classes `*LiveIntegrationTests` habilitadas; a execução lenta com esse filtro foi interrompida e não conta como resultado. A execução rápida exclui integrações externas e não valida esses serviços. A CI já usa a exclusão por `Integration`.
 
-## Identidade do runtime nos retries de gravação de imagens — 2026-10-26 18:32 BRT
+### Regressão segmentada após mudanças do servidor — 2026-10-29
 
-O aviso de retry de SaveImagesAsync agora inclui os campos estruturados ProcessId e AssemblyVersion, além de ItemId e tentativa. A mudança permite identificar em ocorrências futuras qual processo/versão está emitindo deadlocks e falhas transitórias; não muda o retry nem comprova qual binário produziu o log repetido anterior. ItemPersistenceServiceTests passou 35/35 em Windows/.NET 10 Release, incluindo asserção dos campos de identidade; dotnet format style --verify-no-changes passou nos dois arquivos. MariaDB operacional não foi acessado. Sem Linux/CI hospedada/runtime instalado/produção, sem release. Homologação formal 2/7 (28,6%), sem crédito.
+Para evitar builds concorrentes no mesmo `obj/Release`, executar um projeto .NET por vez. Uma tentativa com quatro processos `dotnet test` simultâneos falhou com `CS2012` ao escrever `MediaBrowser.Controller.dll`; os testes seguintes foram reexecutados serialmente.
 
-## Rechecagem do anexo de deadlock — 2026-10-26 19:53 BRT
+| Fatia | Resultado |
+|---|---:|
+| `Jellyfin.Server.Implementations.Tests` (`FullyQualifiedName!~Integration`) | 1.659 aprovados, 82 ignorados, 0 falhas |
+| `Jellyfin.Api.Tests` | 774 aprovados, 3 ignorados, 0 falhas |
+| `Jellyfin.Server.Tests` | 91 aprovados, 0 ignorados |
+| `Jellyfin.Providers.Tests` (`FullyQualifiedName!~Integration`) | 823 aprovados, 0 ignorados |
+| `Jellyfin.MediaEncoding.Tests` | 71 aprovados, 0 ignorados |
+| `IntroSkipper.Integration.Tests` (sem endpoint opt-in) | 21 aprovados, 29 ignorados |
+| Nebula Python 3.10 | 674 aprovados |
+| Portal de homologação | 331 aprovados |
+| contratos de release/packaging | 26 aprovados |
 
-O anexo recebido nesta sessão tem SHA-256 `53030F76669CB3FF502062EFD09E4B536C64C3229339B3D23F59628F8F8577E2`, idêntico ao log já registrado. Ele mostra concorrência em `DELETE BaseItemImageInfos` para um `ItemId` e deadlock MariaDB 1213, com retries; o status HTTP 200 citado no cabeçalho não comprova commit. O texto não contém os campos estruturados de PID e versão que a fonte atual registra nos avisos de retry. A DLL instalada consultada reporta 12.1.35, enquanto o checkout declara 12.1.32; sem PID/hash do processo, não é possível atribuir o log à instalação nem afirmar que a correção está ativa em produção. Banco operacional não acessado.
+A execução da solução completa foi interrompida após ausência prolongada de saída e não produz um total agregado novo. O teste MediaEncoding passou isoladamente 71/71. Ignorados opt-in MariaDB/Mongo e específicos de Linux/macOS não contam como aprovados; esta rodada não acessou bancos instalados, produção ou serviços externos. MariaDB continua sendo a única base relacional operacional.
 
-Regressão ACL incidental desta sessão: `BackupRestoreDirectoryTests` Release passou 39, ignorou 10 e falhou 0/49 em Windows/.NET 10. A tentativa de rejeitar `CreateDirectories` em todo namespace parent foi revertida porque também rejeitava ancestrais padrão durante `OpenRoot`; a política existente ainda barra criação de arquivos/substituição no pai, e a transação valida a ACL da pasta final antes de gravar. A possibilidade de negação de serviço por corrida de criação de diretório permanece sem reprodução determinística; não foi demonstrada gravação fora do destino.
+### Grupos duplicados de pessoas — 2026-10-29
 
-Nenhuma alteração de runtime, release, banco ou produção. Auditoria técnica global continua 5.465/5.493; homologação formal 2/7 (28,6%), sem crédito. Mapa técnico conferido; nenhuma estrutura mudou. Próximo passo: correlacionar novo log com PID/AssemblyVersion emitidos pela versão que contém a instrumentação e validar o binário implantado por hash antes de concluir a correção em produção.
+Teste focal para executar contra uma instância MariaDB descartável configurada em `MULLETAFLIX_TEST_MARIADB_CONNECTION_STRING`:
 
-## Reexecução focal do log de deadlock — 2026-10-27 05:23 BRT
+```powershell
+dotnet test tests/IntroSkipper.Integration.Tests/IntroSkipper.Integration.Tests.csproj --no-restore --configuration Release --filter FullyQualifiedName~PeopleValidationTask_QueriesDuplicateGroupsOnceAcrossBatchBoundary
+```
 
-O anexo repetido tem SHA-256 53030F76669CB3FF502062EFD09E4B536C64C3229339B3D23F59628F8F8577E2. O teste SaveImagesAsync_WaitsForSameItemPersistenceLockBeforeOpeningDatabaseContext passou 1/1 em Windows/.NET 10 Release. Integração MariaDB não executada: configuração opt-in, Docker e WSL indisponíveis. MariaDB operacional não acessado. Esta evidência cobre o lock em processo, não o fluxo concorrente contra MariaDB nem o runtime/produção.
+O teste sem endpoint MariaDB compilou, encontrou o caso e terminou como **ignorado**; não conta como aprovação. Com MariaDB, ele semeia 101 grupos duplicados no schema descartável compartilhado, executa a tarefa e exige uma única leitura do catálogo, uma linha por grupo após limpeza e remoção dos próprios dados de teste. A medição usa `DatabaseTelemetryMetrics`; o banco operacional nunca deve ser usado.
 
-## Reenvio idêntico do log de deadlock — 2026-10-27 05:31 BRT
+### Suíte HTTP de integração do servidor — 2026-10-29
 
-O anexo tem SHA-256 `53030F76669CB3FF502062EFD09E4B536C64C3229339B3D23F59628F8F8577E2`, igual aos registros anteriores. Repete deadlocks 1213 durante `DELETE BaseItemImageInfos` para o mesmo ItemId e avisos de retry, mas não fornece PID/AssemblyVersion nem o resultado final. O status HTTP 200 citado no início não confirma commit. A fonte local contém stripe por ItemId e lock advisory MariaDB; o processo do log não foi identificado. Sem alteração de runtime ou acesso ao banco operacional.
+`Jellyfin.Server.Integration.Tests` deve ser executado em job próprio com MariaDB
+descartável. O fluxo rápido `FullyQualifiedName!~Integration` exclui esse
+assembly; sem job dedicado, parte da inicialização HTTP, backup/recuperação e
+upload de imagem não era exercitada pelo CI principal.
+
+Ao habilitar a suíte com MariaDB local em 2026-10-29, a primeira execução
+identificou um defeito real de isolamento: o fixture criava schema temporário do
+IntroSkipper, mas o plugin usava o schema operacional fixo. O plugin agora só
+aceita `MULLETAFLIX_TEST_INTROSKIPPER_DATABASE` quando o host está no ambiente
+`Testing`, validando o prefixo `mfx_intro_test_` e os caracteres do identificador.
+O host de teste define `Testing`; em outros ambientes, o servidor continua
+usando `mulletaflix_introskipper`.
+
+Validação local Windows/.NET 10 contra MariaDB 11.4.13 descartável:
+`StartupBackupRecoveryTests` e `ImageControllerProfileUploadTests` passaram
+2/2; a suíte completa passou 146/146 em 1m54s. A instância usou datadir novo
+em `%TEMP%`, loopback `127.0.0.1:60307`, foi encerrada e a porta ficou fechada.
+O datadir temporário foi preservado. `dotnet build` do projeto passou e o
+contrato Node `ci-mariadb-linux-coverage.test.mjs` passou 2/2. A verificação
+global de formatação do projeto aponta problemas de charset/imports em vários
+arquivos existentes; não foi tomada como aprovada. A factory alterada foi
+formatada focalmente.
+
+O workflow principal agora tem o job `server-mariadb-integration-tests`, usando
+MariaDB 11.4.13 e a suíte inteira `Jellyfin.Server.Integration.Tests`. O
+contrato Node protege essa ligação. Execução Linux/CI hospedada continua
+pendente e não foi inferida do teste local. MariaDB é o único banco relacional
+operacional; `MySqlConnector`, `MySqlConnection` e o identificador histórico
+do provider são nomes técnicos da camada de compatibilidade, não uso de
+servidor MySQL.
+
+### Limpeza verificável da fixture MariaDB — 2026-10-29
+
+- A fixture de `Jellyfin.Server.Integration.Tests` agora tenta executar todos os `DROP DATABASE`/`DROP USER` mesmo se um falhar e reporta falha de teardown em vez de apenas registrá-la no console. Dispose do host e cleanup são tentados independentemente; erros do teste e da limpeza são preservados na ordem.
+- `JellyfinApplicationFactoryCleanupTests` cobre a tentativa de todas as ações/SQL e a preservação de exceções; `StartupBackupRecoveryTests` cobre a falha de operação junto da falha de Dispose.
+- Windows/.NET 10 Release, MariaDB 11.4.4 descartável em loopback `127.0.0.1:60416`: suíte de integração passou 151/151 em 1m55s. Após a execução, não restaram schemas `mulletaflix_test_*`/`mfx_intro_test_*` nem contas `mfx_test_*`; o processo parou e a porta fechou. Contrato Node MariaDB da CI: 2/2. A versão local 11.4.4 difere da CI configurada 11.4.13; execução hospedada/Linux ainda pendente.
+- Sem alteração em produção, release ou gates formais; homologação formal permanece 2/7. MariaDB é a única base relacional operacional.
+
+### Fixture IntroSkipper: isolamento por execução e espera de inicialização — 2026-10-29
+
+Cada instância de `MariaDbFixture` recebe um schema `mfx_intro_test_<guid>` próprio e remove somente esse schema. Após a inicialização hospedada com limite de startup, o fixture aguarda as gates compartilhadas de segmento e cache concluírem antes de permitir o teardown; isso evita remover um schema ainda em uso quando o warm-up ultrapassa o limite da inicialização do servidor. As ações de Dispose, DROP e restauração do override de ambiente são independentes; testes verificam que todas são tentadas e que as falhas são retornadas na ordem.
+
+Validação final: `IntroSkipper.Integration.Tests` 55 aprovados, 1 ignorado, 0 falhas/56 em Windows/.NET 10 Release com MariaDB 11.4.4 descartável em loopback `127.0.0.1:60419`, autenticação normal (35s). Após a suíte, zero schemas `mfx_intro_test_*`, zero contas `mfx_test_*`, processo encerrado e porta fechada. O formatter focal passou. A CI usa MariaDB 11.4.13; paridade exata de versão, execução Linux hospedada e produção permanecem pendentes. O datadir temporário foi preservado. Não houve release nem mudança de produção; homologação formal 2/7 e agregado 5.291/5.376 não foram alterados.
+
+## Validação do inicializador do datadir — 2026-10-29
+
+Jellyfin.Server.Tests/Helpers/MariaDbDataDirectoryInitializationTests.cs cobre quatro casos: diretório ausente/vazio exige inicialização, falta do inicializador lança FileNotFoundException clara, inicializador presente é aceito e diretório já contendo arquivos não requer inicialização. A suíte completa Jellyfin.Server.Tests passou 95/95 em Release/.NET 10. Não iniciou serviço MariaDB nem acessou dados operacionais.
+
+### Execução completa da suíte de integração em CI — 2026-10-29
+
+O job Ubuntu `full-system-recovery-exercise` agora executa o projeto inteiro `tests/IntroSkipper.Integration.Tests` com serviços MariaDB 11.4.13 e MongoDB 7.0 descartáveis; o filtro que selecionava apenas `RecoveryExercise_RestoresMariaDbMongoAndFilesFromIsolatedSources` foi removido. Um contrato de CI garante serviços, projeto, timeout e ausência de filtro. Foi adicionado `SaveImagesAsync_PersistsLocalizedImagesAndIsIdempotent`, cobrindo gravação de `pt-br`, preservação do ID no resave idêntico e substituição da imagem quando o idioma muda.
+
+Validação local Windows/.NET 10 Release: `IntroSkipper.Integration.Tests` 26 aprovados, 31 ignorados, 0 falhas/57. Os casos MariaDB/Mongo foram ignorados por falta de serviços descartáveis nesta execução. Contratos do workflow Linux 3/3 e formatação focal aprovados. A execução Linux hospedada e o round-trip real deste novo caso continuam pendentes; não há crédito de homologação.
+
+### Round-trip de tabelas de cobrança — 2026-10-29 05:25 BRT
+
+`BackupRestoreMariaDbTests` foi ampliado para semear e validar `PricingPlans`, `DiscountCoupons`, `PaymentGatewayConfigs` e `PaymentTransactions` após restauração. As transações cobrem relação obrigatória com usuário/plano e os cenários `CouponId` preenchido e nulo; a configuração de gateway usa apenas valores sintéticos. A classe passou 4/5, 1 ignorado (caso opt-in MongoDB), 0 falhas em Windows/.NET 10 Release contra MariaDB 11.4.4 descartável em `127.0.0.1:55871`; o processo encerrou normalmente. `dotnet format whitespace --verify-no-changes` no arquivo e `git diff --check` passaram. Nenhum banco operacional foi acessado.
+
+A contagem central reconciliada agora é 22/38 tabelas com linha semeada e assertion pós-restore; 16 seguem sem round-trip de linha. As 7 tabelas auxiliares de domínio e as tabelas persistentes do participante IntroSkipper são acompanhamentos separados. A matriz ampla 5.291/5.376 não foi recalculada; homologação formal permanece 2/7, sem release. MariaDB é o único banco relacional operacional.
+
+### Round-trip de item central e dados de usuário — 2026-10-29 05:28 BRT
+
+O fixture agora também semeia `BaseItems` e `UserData` relacionados a um usuário e valida os campos do item e os dados de reprodução/favorito após o restore. `BackupRestoreMariaDbTests` passou 4/5, 1 ignorado por requerer MongoDB, 0 falhas em Windows/.NET 10 Release contra MariaDB 11.4.4 descartável em `127.0.0.1:60104`; processo encerrou normalmente. `dotnet format whitespace --verify-no-changes` focal e `git diff --check` passaram. Nenhum banco operacional foi acessado.
+
+A cobertura central reconciliada agora é 24/38 tabelas, com 14 pendentes; as seis novas desde o inventário anterior são as quatro tabelas de cobrança, `BaseItems` e `UserData`. A matriz ampla 5.291/5.376 não foi recalculada; homologação formal segue 2/7, sem release. MariaDB é o único banco relacional operacional.
+
+### Round-trip de AttachmentStreamInfo — 2026-10-29 05:30 BRT
+
+Acrescentada uma attachment de stream associada ao `BaseItemEntity` da fixture. Após restore, as assertions conferem chave composta (`ItemId`, `Index`), codec, codec tag, comentário, filename e MIME type; isso também exercita a relação por convenção EF, não explicitada no fluent config. `BackupRestoreMariaDbTests` passou 4/5, 1 ignorado (MongoDB), 0 falhas em Windows/.NET 10 Release contra MariaDB 11.4.4 descartável em `127.0.0.1:60837`; processo encerrou normalmente. Format whitespace focal e `git diff --check` passaram. Nenhum banco operacional foi acessado.
+
+Cobertura central agora 25/38, 13 pendentes. Esta rodada confirma o vínculo por convention no modelo configurado; não amplia homologação formal (2/7) nem recalcula matriz ampla (5.291/5.376). Sem release. MariaDB é o único banco relacional operacional.
+
+### Round-trip de relações de metadados base do item — 2026-10-29 05:32 BRT
+
+A fixture inclui `BaseItemProviders`, `BaseItemImageInfos`, `BaseItemMetadataFields` e `BaseItemTrailerTypes`, todas relacionadas ao `BaseItemEntity`. O restore é verificado por identificadores, provedor/valor, imagem/idioma/dimensões/blurhash, e tipos de metadado/trailer. `BackupRestoreMariaDbTests` passou 4/5, 1 ignorado por depender de MongoDB, 0 falhas em Windows/.NET 10 Release contra MariaDB 11.4.4 descartável em `127.0.0.1:50413`; encerramento normal. Format whitespace focal e diff check passaram; nenhum banco operacional foi acessado.
+
+Cobertura central: 29/38 tabelas com linhas e assertions pós-restore; 9 pendentes. Formal 2/7 e matriz ampla 5.291/5.376 permanecem inalterados; sem release. MariaDB é o único banco relacional operacional.
+
+### Round-trip de capítulos, streams e keyframes — 2026-10-29 05:34 BRT
+
+Adicionadas linhas dependentes de `BaseItems` para `Chapters`, `MediaStreamInfos` e `KeyframeData`. As assertions pós-restore cobrem chave composta/índice e imagem do capítulo; codec, idioma, canais, bitrate, resolução, perfil e cores do stream; e duração/lista de keyframes. `BackupRestoreMariaDbTests` passou 4/5, 1 ignorado por requerer MongoDB, 0 falhas em Windows/.NET 10 Release contra MariaDB 11.4.4 descartável em `127.0.0.1:53605`; processo encerrou normalmente. Format whitespace focal e diff check passaram. Nenhum banco operacional foi acessado.
+
+Cobertura central 32/38; 6 tabelas pendentes. Homologação formal 2/7, agregado 5.291/5.376 sem recálculo e sem release. MariaDB é o único banco relacional operacional.
+
+### Cobertura de linha completa das 38 tabelas centrais — 2026-10-29 05:35 BRT
+
+A fixture adiciona dados e asserções de restore para `AncestorIds`, `LinkedChildren`, `ItemValues`, `ItemValuesMap`, `Peoples` e `PeopleBaseItemMap`, com dois BaseItems e vínculos pai/filho, pessoa/obra e valor/obra. `BackupRestoreMariaDbTests` passou 4/5, 1 ignorado (caso que exige MongoDB), 0 falhas em Windows/.NET 10 Release contra MariaDB 11.4.4 descartável em `127.0.0.1:57572`; instância encerrada normalmente. `dotnet format whitespace --verify-no-changes` focal e `git diff --check` passaram. Nenhum banco operacional foi acessado.
+
+A auditoria da fixture agora encontrou dados e assertions para as 38/38 tabelas centrais declaradas no `JellyfinDbContext`; não há tabela central pendente neste inventário. Esse resultado não significa que todas as linhas de produção foram exercitadas, nem cobre outros participantes/bancos/arquivos. As tabelas auxiliares de domínio e IntroSkipper permanecem contagens independentes já registradas. Agregado 5.291/5.376 não recalculado; homologação formal 2/7 e sem release. MariaDB é o único banco relacional operacional.
+
+### Regressão unitária do subsistema de backup/restore — 2026-10-29 05:37 BRT
+
+`dotnet test tests/Jellyfin.Server.Implementations.Tests/Jellyfin.Server.Implementations.Tests.csproj --configuration Release --no-build --no-restore --filter FullyQualifiedName~FullSystemBackup --verbosity quiet` passou 154, ignorou 16 por plataforma/ambiente, falhou 0 (170 casos) em Windows/.NET 10 Release. Os ignorados não contam como aprovados; a bateria não acessou banco operacional nem valida restore de todas as linhas de produção. Combinada ao round-trip em MariaDB descartável, esta é uma verificação unitária adjacente, não homologação total. Homologação formal segue 2/7, matriz 5.291/5.376 sem recálculo, sem release. MariaDB é o único banco relacional operacional.
+
+### Suíte completa Server Implementations — 2026-10-29 05:39 BRT
+
+`dotnet test tests/Jellyfin.Server.Implementations.Tests/Jellyfin.Server.Implementations.Tests.csproj --configuration Release --no-build --no-restore --verbosity quiet` passou 1.659, ignorou 83 por requisitos/platforma/opt-in, falhou 0 (1.742 casos) em Windows/.NET 10 Release, 1m12s. Isto amplia a verificação do backup para o projeto inteiro, mas skips continuam pendentes e a suíte não valida todos os serviços, Linux, instalação ou produção. Nenhum banco operacional foi acessado nesta execução. Homologação formal 2/7, agregado 5.291/5.376 sem recálculo, sem release. MariaDB é o único banco relacional operacional.
+
+### Matriz de testes da solução recompilada — 2026-10-29 05:44 BRT
+
+`dotnet test MulletaFlix.sln --configuration Release --no-restore --filter FullyQualifiedName!~LiveIntegrationTests --verbosity quiet` recompilou os projetos e terminou com exit code 0; nenhum teste falhou. Vários projetos foram reportados individualmente pelo runner. Exemplos: Server.Tests 95/95; Server.Integration.Tests 8 aprovados/143 ignorados; IntroSkipper.Integration.Tests 26/57, 31 ignorados; Providers 824/824; API 793 aprovados/3 ignorados; Server Implementations 1.659 aprovados/83 ignorados. O runner não publicou soma global nesta execução e não será inferida; os skips opt-in/ambiente permanecem pendentes. O filtro excluiu `LiveIntegrationTests`; build reportou avisos de documentação/analisadores, sem erros. Sem acesso a bancos de produção ou runtime. Formal 2/7, matriz 5.291/5.376 não recalculada, sem release. MariaDB é o único banco relacional operacional.
+
+### Lote de validação multi-componente — 2026-10-29 07:29 BRT
+
+A regressão `dotnet test MulletaFlix.sln --configuration Release --no-restore --filter FullyQualifiedName!~LiveIntegrationTests --verbosity quiet` terminou com exit code 0 e sem falhas. O runner reportou resultados por projeto, sem total global: Server.Tests 95/95; Server.Implementations 1.659 aprovados/83 ignorados; API 793 aprovados/3 ignorados; Providers 824/824; Naming 681/681; outros projetos também emitiram resultados por assembly. O filtro excluiu `LiveIntegrationTests`; os skips ambientais continuam pendentes e não contam como aprovados.
+
+A suíte Nebula passou 681/681 em 21,84 s. Web passou 425/425 testes em 78 arquivos; `npm run build:check`, `npm run build:production` e `npm run verify:build` passaram. Verificação de artefatos confirmou 1.927 arquivos e payload inicial 298,1 KB gzip, abaixo do limite de 420 KB. A build Vite emitiu avisos de dependências `use client` ignoradas e imports dinâmicos/estáticos; não foi observada violação do orçamento, então não houve alteração de divisão de chunks.
+
+Portal e contratos release passaram 102/102 no checkout monorepo; contrato do portal independente passou 372/372. Testes PowerShell direcionados passaram 10/10; verificações de empacotamento executadas passaram e o teste DuckDNS parametrizado passou ao receber `-UpdaterPath` explícito. Dois testes que usavam `Should Throw` foram ajustados para afirmar as exceções concretas, passando 4/4 no Pester 3.4 instalado. Os builds dos três projetos C# com referências XML corrigidas passaram com zero avisos e zero erros.
+
+Limitações: Android Gradle não iniciou porque Android SDK não está configurado; iOS não foi executado porque `swift` não está instalado no Windows. O teste de empacotamento APK que requer `local.properties`/SDK permanece pendente. Nenhuma conexão MariaDB descartável foi configurada, então integrações reais ao banco não foram executadas; banco operacional e produção não foram acessados. A saída .NET não fornece total global, que permanece sem recálculo. Nenhuma release foi criada; homologação formal segue 2/7. MariaDB é o único banco relacional operacional.
+
+#### Testes dos harnesses Android e empacotamento — 2026-10-29 07:33 BRT
+
+- `MulletaFlix-android/tools` passou 51/51 em Pester 3.4, sem emulador.
+- Oito scripts isolados de teste de empacotamento Windows executados diretamente passaram, cobrindo rollback de atualização, validação de stage/artefato, ACL e recuperação de build interrompido. O contrato de saída do gerador Linux também passou em fixture local; isso não substitui build ou execução Linux.
+- O teste de integração do empacotador Android e Gradle continuam bloqueados neste host pela ausência do SDK/`local.properties` válido. `swift test` e MariaDB de integração também não foram executados por ausência de macOS/Swift e connection string descartável.
+- Evidência do portal atualizada em `main`, commit `2f687432287ac842d4670ae1ecc421d6f59ee64d`, SHA remoto confirmado; portal contract 372/372. Deployment externo não verificado.
+
+### Integrações MariaDB executadas em instância descartável — 2026-10-29 10:06 BRT
+
+Com MariaDB 11.4.4 em `127.0.0.1:51451`, usando datadir exclusivo em `%TEMP%` e a variável explícita `MULLETAFLIX_TEST_MARIADB_CONNECTION_STRING`, foram executadas sequencialmente:
+
+- `Jellyfin.Server.Integration.Tests`: 151 aprovados, 0 ignorados, 0 falhas; exit 0.
+- `IntroSkipper.Integration.Tests`: 57 aprovados, 1 ignorado, 0 falhas; exit 0. O caso ignorado `RecoveryExercise_RestoresMariaDbMongoAndFilesFromIsolatedSources` requer MongoDB descartável.
+- `Jellyfin.Server.Implementations.Tests`, filtrado a `UserManagerNormalizedUsernameTests|BillingDatabaseTests`: 30 aprovados, 1 ignorado, 0 falhas; exit 0. O caso ignorado `EnsureSchemaCreated_UsesEfMappedUsersTableWithBinaryUsernameCollations` requer Linux com `lower_case_table_names=0`.
+
+Total do lote: 238 aprovados, 2 ignorados, 0 falhas. Os skips não são aprovados e não validam MongoDB nem Linux. O PID exclusivo da instância de teste foi encerrado e a porta 51451 ficou fechada; nenhum serviço/banco operacional foi acessado. O arquivo temporário de conexão teve seu conteúdo de credencial efêmera substituído por texto neutro. A política bloqueou a remoção recursiva do diretório de teste, portanto os dados e logs sem credencial permanecem em `%TEMP%`. Este lote não valida CI hospedada, Linux nativo, instalação, runtime instalado, produção ou E2E de mídia. Formal permanece 2/7; sem release.
+
+O estado e os resultados foram publicados em `Mulletaflix-Portal/main`, commit `2d65b700b3034420ab80bfae3dcbe74b5d91f557`; o contrato do portal passou 380/380 e o SHA remoto foi conferido. Deployment Vercel não verificado.
+### Ciclo de vida concorrente do MariaDB — 2026-10-29
+
+`MariaDbStartupMutexLeaseTests` passou 13/13 e `Jellyfin.Server.Tests` passou 103/103 em Windows/.NET 10. Cobertura adicionada para serialização start/stop no mesmo processo, cancelamento aguardando a trava, cancelamento quando mutex está livre e recuperação da lease após timeout. O teste é determinístico e usa apenas primitivas locais; não iniciou nem conectou ao serviço MariaDB.
+
+O exercício completo de recuperação MariaDB+MongoDB+arquivos continua pendente de execução com instâncias descartáveis. Os dois skips da rodada anterior (MongoDB descartável e Linux `lower_case_table_names=0`) permanecem pendentes, não aprovados.
+
+O contrato do portal que expõe a homologação passou 381/381; publicação Git `main` commit `57e0ed7903e4ce09a3fee717177f531537344e20`, SHA remoto conferido. Deployment Vercel não verificado.
+
+CI remota: run 40872202840 associado ao commit-base `e3425131826a8d0573267878b0766f910588b34c` mostra 16 jobs em failure, sem steps. Logs de jobs amostrados retornam 404. Não há prova de que o teste integrado tenha iniciado; causa da falha do runner não confirmada. Não contar como teste executado nem como falha do código.
+
+Estado desta verificacao publicado no portal Git `main`, commit `71642809d9c482e27b66027734f5af82a541d81a`; contrato 382/382 e SHA remoto confirmado. Vercel nao foi verificado.
+
+Anotações GitHub recuperadas para jobs Full recovery, Server build e Server integration confirmam bloqueio da conta por cobrança e que os jobs não iniciaram. Não usar a conclusão `failure` como resultado de teste; nenhum step executou.
+
+### Regressão da solução .NET após serialização MariaDB — 2026-10-29 10:28 BRT
+
+`dotnet test MulletaFlix.sln --configuration Release --no-build --no-restore --filter FullyQualifiedName!~LiveIntegrationTests --verbosity quiet` terminou com exit 0. Agregação dos resumos de 17 assemblies: 5.372 aprovados, 261 ignorados, 0 falhas/5.633. Destaques: `Jellyfin.Server.Tests` 103/103; `Jellyfin.Server.Implementations.Tests` 1.659 aprovados/83 ignorados; `Jellyfin.Server.Integration.Tests` 8 aprovados/143 ignorados; `IntroSkipper.Integration.Tests` 26 aprovados/32 ignorados. O filtro excluiu testes live; integrações MariaDB/Mongo continuam ignoradas sem serviços opt-in. Sem conexão a banco/serviço operacional. Esta regressão não comprova Linux, instalação ou produção e não concede gate formal. Homologação 2/7; sem release.
+
+Portal Git `main`: commit `8227cc94d769ff4f832178497166fdc115302eff; teste contratual 383/383 e SHA remoto confirmado. CI hospedada segue bloqueada antes dos steps pela cobrança; deployment Vercel não verificado.
+
+### Round-trip completo de backup/restore — 2026-11-01
+
+`BackupRestoreMariaDbTests` passou 4/5 em Release/.NET 10 contra MariaDB 11.4.4 descartável em loopback na porta 49286; o teste Mongo/MariaDB/arquivos ficou ignorado porque não havia MongoDB descartável configurado. Na mesma instância, a suíte completa `IntroSkipper.Integration.Tests` passou 58/59, 0 falhas, exit 0; o cenário combinado com Mongo permaneceu como o único ignorado. O round-trip relacional, persistência e migração incluídos na suíte passaram. O servidor de teste foi iniciado com datadir exclusivo em `%TEMP%`, bind `127.0.0.1`; processo e porta 49286 foram encerrados. O listener operacional 3306 (PID 19840) permaneceu intocado. A remoção do datadir temporário foi bloqueada pela política da ferramenta, portanto os arquivos de teste permanecem em `%TEMP%`. Isto não valida MongoDB, CI hospedada, Linux, instalação ou produção.
+
+### Exercício combinado de recuperação isolada — 2026-11-01 03:55 BRT
+`RecoveryExercise_RestoresMariaDbMongoAndFilesFromIsolatedSources` foi executado contra MariaDB 11.4.4 e MongoDB 8.3.7 descartáveis em loopback. O helper usava `forceFullRestore: true`, incompatível com a proteção fail-closed que desabilita restore completo; mudou para `false`, preservando o escopo incremental da fixture. Resultado: teste focal 1/1, regressões de restore completo fail-closed 2/2 e suíte `IntroSkipper.Integration.Tests` 59/59, 0 ignorados/falhas, Release/.NET 10. Serviços encerrados, portas temporárias fechadas; bancos operacionais não usados. Pasta temporária permanece em `%TEMP%` porque a política bloqueou remoção. CI hospedada no SHA `de1f25a0` não iniciou por bloqueio de cobrança; Linux/macOS, runtime instalado e produção não cobertos por esta execução.
+
+### Vínculos concorrentes de elenco já existentes — 2026-11-01 17:08 BRT
+
+O teste `UpdatePeople_ConcurrentUpdatesForSameItem_DoNotInsertDuplicateMappings` agora cria primeiro a pessoa e o vínculo e depois repete oito atualizações concorrentes do mesmo item, cobrindo o caminho read-before-insert que corresponde à falha observada em `PeopleBaseItemMap`. Build do projeto passou; os dois testes focais foram encontrados e ignorados porque `MULLETAFLIX_TEST_MARIADB_CONNECTION_STRING` não está configurada. Não conta como validação MariaDB. Não conectar a produção; executar apenas contra uma instância descartável em loopback e porta não padrão.
+
+### Retentativa de deadlock em transação de imagens — auditoria 2026-11-01 17:12 BRT
+
+`SaveImagesAsync` mantém transação explícita e chama `JellyfinDbContext.SaveChangesAsync`, que tem até cinco retentativas internas para deadlock; o chamador também repete a operação inteira até três vezes. A interação pode reutilizar uma transação revertida pelo InnoDB, mas isso é hipótese até medir com MariaDB. Não há teste focal do wrapper de `SaveChanges` quando existe transação ativa nem reprodução concorrente do deadlock. Não alterar a retentativa sem validar o comportamento numa instância MariaDB descartável.
+
+### Retry de replace de streams no lock wait — 2026-11-01 23:33 BRT
+
+SaveMediaStreamsAsync_RetriesWholeTransactionAfterMariaDbLockWaitTimeout reproduz 1205 mantendo a linha antiga bloqueada, observa o retry e confirma o novo conjunto após liberar o lock. SaveMediaStreamsAsync_RollsBackFailedReplacement injeta erro permanente após o delete e confirma rollback sem retry. Os dois focais passaram 2/2 e ServerPersistenceMariaDbTests passou 24/24, Release/.NET 10, contra MariaDB 11.4.4 descartável em 127.0.0.1:49288; instância temporária encerrada. Ela foi iniciada com skip-grant-tables, limitada a loopback; autenticação/ACL, deadlock 1213 real, Linux, CI, runtime instalado e produção não foram cobertos.

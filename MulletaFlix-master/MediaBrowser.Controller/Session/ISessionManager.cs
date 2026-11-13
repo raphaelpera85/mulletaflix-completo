@@ -257,14 +257,13 @@ namespace MediaBrowser.Controller.Session
         void ReportNowViewingItem(string sessionId, string itemId);
 
         /// <summary>
-        /// Reports the now viewing item asynchronously.
+        /// Reports the now viewing item using asynchronous DTO mapping.
         /// </summary>
         /// <param name="sessionId">The session identifier.</param>
         /// <param name="itemId">The item identifier.</param>
-        /// <returns>A task that completes after the item DTO is loaded.</returns>
+        /// <returns>A task representing the asynchronous operation.</returns>
         Task ReportNowViewingItemAsync(string sessionId, string itemId)
         {
-            // Compatibility fallback: third-party implementations remain synchronous until they override this method.
             ReportNowViewingItem(sessionId, itemId);
             return Task.CompletedTask;
         }

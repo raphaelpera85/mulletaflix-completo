@@ -33,6 +33,7 @@ public sealed class NebulaFtpManager : INebulaFtpManager, IDisposable, IAsyncDis
 {
     public const string MeterName = "MulletaFlix.Nebula.Cleanup";
     private static readonly TimeSpan DownloaderStartupTimeout = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan PythonStreamStartupTimeout = TimeSpan.FromSeconds(120);
 
     private static readonly Meter CleanupMeter = new(MeterName);
     private static readonly Counter<long> CleanupCycleCounter = CleanupMeter.CreateCounter<long>("mulletaflix.nebula.cleanup.cycles");
@@ -389,7 +390,7 @@ public sealed class NebulaFtpManager : INebulaFtpManager, IDisposable, IAsyncDis
             BuildMediaSuggestionsCatalog,
             _logger);
         _directoryRefreshQueue = new NebulaDirectoryRefreshQueue(
-            RefreshRcloneDirectoryAsync,
+            RefreshRcloneDirectoryAndAcknowledgeAsync,
             _loggerFactory.CreateLogger<NebulaDirectoryRefreshQueue>());
         _mountRetry = new NebulaMountRetry(
             async token =>
@@ -944,7 +945,7 @@ public sealed class NebulaFtpManager : INebulaFtpManager, IDisposable, IAsyncDis
             NebulaEnabled = config.Enabled,
             IsEnvioRunning = _isEnvioRunning && ((_ftpServerHost != null && _ftpServerHost.IsRunning) || (_pythonStreamProcess is { HasExited: false })),
             StreamOnly = _streamOnly,
-            IsDownloaderRunning = _isDownloaderRunning && ((_downloaderEngine != null && _downloaderEngine.IsRunning) || (_pythonDownloaderProcess is { HasExited: false })),
+            IsDownloaderRunning = IsDownloaderRunning,
             TurboActive = config.TurboEnabled,
             IsDriveNMounted = isDriveNMounted,
             DriveNStatus = isDriveNMounted ? "Unidade N: Montada" : "Unidade N: Desconectada"
@@ -1050,6 +1051,9 @@ public sealed class NebulaFtpManager : INebulaFtpManager, IDisposable, IAsyncDis
 
         return status;
     }
+
+    public bool IsDownloaderRunning => _isDownloaderRunning
+        && ((_downloaderEngine != null && _downloaderEngine.IsRunning) || (_pythonDownloaderProcess is { HasExited: false }));
 
     public async Task<NebulaComponentHealthDto> GetComponentHealthAsync(CancellationToken cancellationToken = default)
     {
@@ -1762,7 +1766,7 @@ public sealed class NebulaFtpManager : INebulaFtpManager, IDisposable, IAsyncDis
                     emitServerLog: EmitServerLog,
                     logQueueState: logQueueState,
                     getStagingRoots: () => (config.StagePaths ?? Array.Empty<string>()).Where(p => !string.IsNullOrWhiteSpace(p)),
-                    onUploadCompleted: filePath =>
+                    onUploadCompleted: async filePath =>
                     {
                         var refreshPath = NebulaUploadEngine.BuildDirectoryRefreshPath(
                             filePath,
@@ -1770,10 +1774,8 @@ public sealed class NebulaFtpManager : INebulaFtpManager, IDisposable, IAsyncDis
                             config.StagePaths ?? Array.Empty<string>());
                         if (refreshPath != null)
                         {
-                            _directoryRefreshQueue.Enqueue(refreshPath);
+                            await QueueDirectoryRefreshAsync(refreshPath, CancellationToken.None).ConfigureAwait(false);
                         }
-
-                        return Task.CompletedTask;
                     });
             }
             else
@@ -2148,11 +2150,13 @@ public sealed class NebulaFtpManager : INebulaFtpManager, IDisposable, IAsyncDis
     /// <inheritdoc />
     public void PrioritizeMedia(string mediaPath, string? seriesPath = null, string? seriesName = null)
     {
+        var isRequestedMediaPriority = string.IsNullOrWhiteSpace(mediaPath)
+            && string.IsNullOrWhiteSpace(seriesPath)
+            && !string.IsNullOrWhiteSpace(seriesName);
+        var requestPriorityPersisted = false;
         try
         {
-            if (string.IsNullOrWhiteSpace(mediaPath)
-                && string.IsNullOrWhiteSpace(seriesPath)
-                && !string.IsNullOrWhiteSpace(seriesName))
+            if (isRequestedMediaPriority)
             {
                 var requestedTitle = seriesName.Trim();
                 _configManager.UpdateConfiguration("nebulaftp", current =>
@@ -2168,6 +2172,7 @@ public sealed class NebulaFtpManager : INebulaFtpManager, IDisposable, IAsyncDis
                     config.RequestedMediaPriorities = priorities.ToArray();
                     return config;
                 });
+                requestPriorityPersisted = true;
 
                 _downloaderEngine?.PrioritizeTarget(string.Empty, seriesName);
                 _stagingWatcher?.PrioritizeUpload(string.Empty, seriesName);
@@ -2196,6 +2201,10 @@ public sealed class NebulaFtpManager : INebulaFtpManager, IDisposable, IAsyncDis
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "[NEBULA-PRIORITY] Erro ao priorizar mídia: {Path}", mediaPath);
+            if (isRequestedMediaPriority && !requestPriorityPersisted)
+            {
+                throw new InvalidOperationException("Falha ao persistir a prioridade da mídia solicitada.", ex);
+            }
         }
     }
 
@@ -2898,7 +2907,10 @@ public sealed class NebulaFtpManager : INebulaFtpManager, IDisposable, IAsyncDis
         return stopped;
     }
 
-    private async Task DisposeSharedRuntimeResourcesAsync()
+    private Task DisposeSharedRuntimeResourcesAsync() =>
+        DisposeSharedRuntimeResourcesAsync(TimeSpan.FromSeconds(5));
+
+    internal async Task DisposeSharedRuntimeResourcesAsync(TimeSpan cleanupWaitTimeout)
     {
         await _sharedRuntimeLock.WaitAsync().ConfigureAwait(false);
         try
@@ -2921,7 +2933,7 @@ public sealed class NebulaFtpManager : INebulaFtpManager, IDisposable, IAsyncDis
             {
                 try
                 {
-                    await cleanupTask.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+                    await cleanupTask.WaitAsync(cleanupWaitTimeout).ConfigureAwait(false);
                 }
                 catch (TimeoutException)
                 {
@@ -3315,6 +3327,12 @@ public sealed class NebulaFtpManager : INebulaFtpManager, IDisposable, IAsyncDis
             return;
         }
 
+        var pendingDirectories = await mongo.GetPendingDirectoryRefreshesAsync(cancellationToken).ConfigureAwait(false);
+        foreach (var directory in pendingDirectories)
+        {
+            _directoryRefreshQueue.Enqueue(directory);
+        }
+
         var completedSince = NebulaCompletedMediaRefresh.GetCompletedSince(DateTimeOffset.UtcNow);
         var completedFiles = await mongo.GetRecentlyCompletedFilesAsync(completedSince, cancellationToken).ConfigureAwait(false);
         var mediaFiles = completedFiles
@@ -3330,13 +3348,37 @@ public sealed class NebulaFtpManager : INebulaFtpManager, IDisposable, IAsyncDis
         var directories = NebulaCompletedMediaRefresh.GetVirtualDirectories(mediaFiles, directoryPathMap);
         foreach (var directory in directories)
         {
-            _directoryRefreshQueue.Enqueue(directory);
+            await QueueDirectoryRefreshAsync(directory, cancellationToken).ConfigureAwait(false);
         }
 
         _logger.LogInformation(
             "[NEBULA-MOUNT] Refresh periódico do disco N: enfileirado para {DirectoryCount} diretórios com {MediaCount} mídias concluídas na janela de recuperação de 30 minutos.",
             directories.Count,
             mediaFiles.Count);
+    }
+
+    private async Task QueueDirectoryRefreshAsync(string directory, CancellationToken cancellationToken)
+    {
+        var mongo = _mongoContext;
+        if (mongo is not null)
+        {
+            using var persistenceTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            persistenceTimeout.CancelAfter(TimeSpan.FromSeconds(5));
+            try
+            {
+                await mongo.PersistDirectoryRefreshAsync(directory, persistenceTimeout.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "[NEBULA-MOUNT] Não foi possível persistir a atualização pendente para {Directory}; o refresh atual continuará em memória.", directory);
+            }
+        }
+
+        _directoryRefreshQueue.Enqueue(directory);
     }
 
     private async Task RunCleanupCycleAsync(List<string> sources, CancellationToken cancellationToken)
@@ -4293,6 +4335,16 @@ public sealed class NebulaFtpManager : INebulaFtpManager, IDisposable, IAsyncDis
 
     public async Task<NebulaSupabaseRestoreResultDto> RestoreSupabaseToMongoAsync(string? idempotencyKey = null, bool forceFull = false, CancellationToken cancellationToken = default)
     {
+        if (forceFull)
+        {
+            return new NebulaSupabaseRestoreResultDto
+            {
+                Success = false,
+                Message = "A restauração completa não está disponível neste fluxo; nenhuma alteração foi feita.",
+                Timestamp = DateTime.UtcNow
+            };
+        }
+
         if (await TryGetOperationReplayAsync<NebulaSupabaseRestoreResultDto>("supabase-restore", idempotencyKey, cancellationToken).ConfigureAwait(false))
         {
             TryGetOperationReplay("supabase-restore", idempotencyKey, out NebulaSupabaseRestoreResultDto? cached);
@@ -4475,7 +4527,7 @@ CREATE TABLE IF NOT EXISTS nebula_files (
 );
 
 CREATE INDEX IF NOT EXISTS idx_nebula_files_status ON nebula_files(status);
-CREATE INDEX IF NOT EXISTS idx_nebula_files_parent ON nebula_files(parent);
+DROP INDEX IF EXISTS idx_nebula_files_parent;
 CREATE INDEX IF NOT EXISTS idx_nebula_files_name ON nebula_files(name);
 
 CREATE TABLE IF NOT EXISTS nebula_bot_tokens (
@@ -4487,6 +4539,10 @@ CREATE TABLE IF NOT EXISTS nebula_bot_tokens (
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_nebula_bot_tokens_index ON nebula_bot_tokens(index);
+
+CREATE TABLE IF NOT EXISTS nebula_directory_refreshes (
+    directory_path TEXT PRIMARY KEY
+);
 
 CREATE TABLE IF NOT EXISTS nebula_users (
     login TEXT PRIMARY KEY,
@@ -4501,7 +4557,7 @@ CREATE TABLE IF NOT EXISTS nebula_users (
 CREATE TABLE IF NOT EXISTS mulletaflix_users (
     id UUID PRIMARY KEY,
     username TEXT NOT NULL,
-    normalized_username TEXT NOT NULL,
+    normalized_username TEXT NOT NULL UNIQUE,
     password TEXT,
     phone_number TEXT,
     must_update_password BOOLEAN NOT NULL DEFAULT FALSE,
@@ -4514,7 +4570,8 @@ CREATE TABLE IF NOT EXISTS mulletaflix_users (
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS idx_mulletaflix_users_username ON mulletaflix_users(normalized_username);
+CREATE UNIQUE INDEX IF NOT EXISTS mulletaflix_users_normalized_username_key ON mulletaflix_users(normalized_username);
+DROP INDEX IF EXISTS idx_mulletaflix_users_username;
 ALTER TABLE mulletaflix_users ADD COLUMN IF NOT EXISTS license JSONB;
 
 CREATE TABLE IF NOT EXISTS nebula_backups (
@@ -4536,6 +4593,7 @@ ALTER TABLE nebula_users ENABLE ROW LEVEL SECURITY;
 ALTER TABLE mulletaflix_users ENABLE ROW LEVEL SECURITY;
 ALTER TABLE nebula_backups ENABLE ROW LEVEL SECURITY;
 ALTER TABLE nebula_bot_tokens ENABLE ROW LEVEL SECURITY;
+ALTER TABLE nebula_directory_refreshes ENABLE ROW LEVEL SECURITY;
 
 -- Remove políticas anteriores (idempotência ao re-executar o script)
 DROP POLICY IF EXISTS nebula_files_service_role_all ON nebula_files;
@@ -4543,6 +4601,7 @@ DROP POLICY IF EXISTS nebula_users_service_role_all ON nebula_users;
 DROP POLICY IF EXISTS mulletaflix_users_service_role_all ON mulletaflix_users;
 DROP POLICY IF EXISTS nebula_backups_service_role_all ON nebula_backups;
 DROP POLICY IF EXISTS nebula_bot_tokens_service_role_all ON nebula_bot_tokens;
+DROP POLICY IF EXISTS nebula_directory_refreshes_service_role_all ON nebula_directory_refreshes;
 
 -- Cria políticas permissivas apenas para a role 'service_role' (backend).
 -- Roles 'anon' e 'authenticated' não possuem políticas e são bloqueadas por padrão.
@@ -4561,16 +4620,11 @@ CREATE POLICY nebula_backups_service_role_all
 CREATE POLICY nebula_bot_tokens_service_role_all
     ON nebula_bot_tokens FOR ALL TO service_role USING (true) WITH CHECK (true);
 
--- Grants explícitos para a Data API/PostgREST.
--- RLS e policies controlam as linhas, mas não substituem privilégios de tabela/sequência.
-GRANT USAGE ON SCHEMA public TO service_role;
-GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE nebula_files TO service_role;
-GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE nebula_users TO service_role;
-GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE mulletaflix_users TO service_role;
-GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE nebula_backups TO service_role;
-GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE nebula_bot_tokens TO service_role;
-GRANT USAGE, SELECT, UPDATE ON SEQUENCE nebula_bot_tokens_id_seq TO service_role;
-GRANT USAGE, SELECT, UPDATE ON SEQUENCE nebula_backups_id_seq TO service_role;
+CREATE POLICY nebula_directory_refreshes_service_role_all
+    ON nebula_directory_refreshes FOR ALL TO service_role USING (true) WITH CHECK (true);
+
+REVOKE ALL ON TABLE nebula_directory_refreshes FROM anon, authenticated;
+GRANT ALL ON TABLE nebula_directory_refreshes TO service_role;
 ";
     }
 
@@ -5703,7 +5757,9 @@ GRANT USAGE, SELECT, UPDATE ON SEQUENCE nebula_backups_id_seq TO service_role;
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardOutput = true,
-            RedirectStandardError = true
+            RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8
         };
         processInfo.ArgumentList.Add("-u");
         processInfo.ArgumentList.Add(script);
@@ -5770,7 +5826,8 @@ GRANT USAGE, SELECT, UPDATE ON SEQUENCE nebula_backups_id_seq TO service_role;
         }
         var healthUrl = $"http://{probeHost}:{port}/health";
         var startedAt = Stopwatch.StartNew();
-        while (startedAt.Elapsed < TimeSpan.FromSeconds(45))
+        var lastProbeFailure = "nenhuma resposta da sonda";
+        while (startedAt.Elapsed < PythonStreamStartupTimeout)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (process.HasExited)
@@ -5789,21 +5846,57 @@ GRANT USAGE, SELECT, UPDATE ON SEQUENCE nebula_backups_id_seq TO service_role;
                         AddServerLog($"[NEBULA-PYTHON] Runtime Python pronto na porta {port} (PID {process.Id}).");
                         return;
                     }
+
+                    lastProbeFailure = DescribePythonWorkerHealthFailure(
+                        (int)response.StatusCode,
+                        healthPayload,
+                        process.Id);
+                }
+                else
+                {
+                    lastProbeFailure = $"HTTP {(int)response.StatusCode}";
                 }
             }
-            catch (HttpRequestException)
+            catch (HttpRequestException ex)
             {
                 // O worker ainda está conectando aos bots ou ao MongoDB.
+                lastProbeFailure = $"conexão HTTP falhou ({ex.GetType().Name})";
             }
             catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
                 // A sonda local tem timeout curto para não atrasar o início.
+                lastProbeFailure = "sonda HTTP excedeu 800 ms";
             }
 
             await Task.Delay(250, cancellationToken).ConfigureAwait(false);
         }
 
-        throw new TimeoutException("Worker Python do Nebula não ficou pronto em 45 segundos.");
+        throw new TimeoutException(
+            $"Worker Python do Nebula não ficou pronto em {PythonStreamStartupTimeout.TotalSeconds:0} segundos "
+            + $"(porta {port}, PID {process.Id}; última sonda: {lastProbeFailure}).");
+    }
+
+    internal static string DescribePythonWorkerHealthFailure(int statusCode, string payload, int expectedProcessId)
+    {
+        if (statusCode != 200)
+        {
+            return $"HTTP {statusCode}";
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(payload);
+            if (!document.RootElement.TryGetProperty("pid", out var pid) || !pid.TryGetInt32(out var actualProcessId))
+            {
+                return "HTTP 200 sem PID válido";
+            }
+
+            return $"HTTP 200 respondeu com PID {actualProcessId}; esperado {expectedProcessId}";
+        }
+        catch (JsonException)
+        {
+            return "HTTP 200 respondeu JSON inválido";
+        }
     }
 
     internal static bool IsExpectedPythonWorkerHealth(string payload, int expectedProcessId)
@@ -5937,7 +6030,9 @@ GRANT USAGE, SELECT, UPDATE ON SEQUENCE nebula_backups_id_seq TO service_role;
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardOutput = true,
-            RedirectStandardError = true
+            RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8
         };
         processInfo.ArgumentList.Add("-u");
         processInfo.ArgumentList.Add(script);
@@ -6448,6 +6543,16 @@ idle_timeout = 15s
         }
     }
 
+    private async Task RefreshRcloneDirectoryAndAcknowledgeAsync(string directory, CancellationToken cancellationToken)
+    {
+        await RefreshRcloneDirectoryAsync(directory, cancellationToken).ConfigureAwait(false);
+        var mongo = _mongoContext;
+        if (mongo is not null)
+        {
+            await mongo.CompleteDirectoryRefreshAsync(directory, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
     private async Task RefreshRcloneDirectoryAsync(string directory, CancellationToken cancellationToken)
     {
         var port = Volatile.Read(ref _rcloneRcPort);
@@ -6456,7 +6561,7 @@ idle_timeout = 15s
         if (port <= 0 || string.IsNullOrWhiteSpace(username) || string.IsNullOrWhiteSpace(password)
             || _rcloneProcess == null || _rcloneProcess.HasExited)
         {
-            return;
+            throw new InvalidOperationException("rclone ainda não está pronto para atualizar o cache da mídia.");
         }
 
         var refreshError = await SendRcloneVfsRefreshAsync(

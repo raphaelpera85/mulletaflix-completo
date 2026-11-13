@@ -160,9 +160,14 @@ public class ImageController : BaseMulletaFlixApiController
 
                 // Handle image/png; charset=utf-8
                 var mimeType = Request.ContentType?.Split(';').FirstOrDefault();
-                var userDataPath = FileSystemHelper.GetUserConfigurationDirectoryPath(
-                    _serverConfigurationManager.ApplicationPaths.UserConfigurationDirectoryPath,
-                    user.Username);
+                if (!FileSystemHelper.TryGetChildPath(
+                        _serverConfigurationManager.ApplicationPaths.UserConfigurationDirectoryPath,
+                        user.Username,
+                        out var userDataPath))
+                {
+                    return BadRequest("Invalid username path.");
+                }
+
                 Directory.CreateDirectory(userDataPath);
                 var previousProfileImage = user.ProfileImage;
                 var newProfileImagePath = Path.Combine(userDataPath, "profile-" + Guid.NewGuid().ToString("N") + extension);
@@ -368,9 +373,14 @@ public class ImageController : BaseMulletaFlixApiController
                 return NoContent();
             }
 
-            var userDataPath = FileSystemHelper.GetUserConfigurationDirectoryPath(
-                _serverConfigurationManager.ApplicationPaths.UserConfigurationDirectoryPath,
-                user.Username);
+            if (!FileSystemHelper.TryGetChildPath(
+                    _serverConfigurationManager.ApplicationPaths.UserConfigurationDirectoryPath,
+                    user.Username,
+                    out var userDataPath))
+            {
+                return StatusCode(StatusCodes.Status500InternalServerError, "Image could not be deleted.");
+            }
+
             if (!FileSystemHelper.IsPathWithinRoot(user.ProfileImage.Path, userDataPath))
             {
                 _logger.LogWarning(
@@ -2581,7 +2591,7 @@ public class ImageController : BaseMulletaFlixApiController
         // and a stale tag for a replaced or deleted image simply will not match here.
         if (hasTag && !disableCaching)
         {
-            if (Request.IfNoneMatchMatches($"\"{tag}\""))
+            if (ConditionalRequestHelper.MatchesIfNoneMatch(Request, $"\"{tag}\""))
             {
                 Response.StatusCode = StatusCodes.Status304NotModified;
                 Response.Headers.Append(HeaderNames.ETag, $"\"{tag}\"");
@@ -2649,7 +2659,7 @@ public class ImageController : BaseMulletaFlixApiController
                 Response.Headers.Append(HeaderNames.ETag, $"\"{tag}\"");
 
                 // Check If-None-Match header for ETag-based validation (preferred over If-Modified-Since)
-                if (Request.IfNoneMatchMatches($"\"{tag}\""))
+                if (ConditionalRequestHelper.MatchesIfNoneMatch(Request, $"\"{tag}\""))
                 {
                     Response.StatusCode = StatusCodes.Status304NotModified;
                     return new ContentResult();

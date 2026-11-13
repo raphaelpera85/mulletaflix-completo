@@ -3,6 +3,7 @@
 #pragma warning disable CS1591
 
 using System;
+using System.ComponentModel;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -188,12 +189,42 @@ namespace MediaBrowser.Providers.Manager
             SetImagePath(item, type, imageIndex, savedPaths[0]);
         }
 
-        internal static string GetUniqueReplacementPath(string path)
-        {
-            var directory = Path.GetDirectoryName(path)!;
-            var extension = Path.GetExtension(path);
-            var name = Path.GetFileNameWithoutExtension(path);
-            return Path.Combine(directory, string.Concat(name, "-", Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture), extension));
+            // Delete the current path
+            if (currentImageIsLocalFile
+                && !savedPaths.Contains(currentImagePath, StringComparison.OrdinalIgnoreCase)
+                && !string.IsNullOrEmpty(currentImagePath))
+            {
+                var currentPath = currentImagePath;
+                var deleteRoots = saveLocally
+                    ? new[] { item.ContainingFolderPath, _config.ApplicationPaths.InternalMetadataPath }
+                    : new[] { _config.ApplicationPaths.InternalMetadataPath };
+
+                _libraryMonitor.ReportFileSystemChangeBeginning(currentPath);
+
+                try
+                {
+                    foreach (var root in deleteRoots
+                        .Where(static path => !string.IsNullOrWhiteSpace(path))
+                        .Distinct(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal))
+                    {
+                        if (RootedFileSystem.TryDeleteFile(root, currentPath))
+                        {
+                            _logger.LogInformation("Deleted previous image {0}", currentPath);
+                            break;
+                        }
+                    }
+
+                    // Deleting an empty parent by path would reintroduce a check-then-use race.
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or Win32Exception or PlatformNotSupportedException)
+                {
+                    _logger.LogWarning(exception, "Unable to delete previous image {0}; the replacement was saved", currentPath);
+                }
+                finally
+                {
+                    _libraryMonitor.ReportFileSystemChangeComplete(currentPath, false);
+                }
+            }
         }
 
         public async Task SaveImage(Stream source, string path)
@@ -268,25 +299,86 @@ namespace MediaBrowser.Providers.Manager
                     Directory.CreateDirectory(parentFolder);
                 }
 
-                _fileSystem.SetAttributes(path, false, false);
+                var temporaryPath = Path.Combine(parentFolder, $".{Path.GetFileName(path)}.{Guid.NewGuid():N}.tmp");
+                var temporaryFileCreated = false;
+                var destinationExists = File.Exists(path);
+                var destinationAttributes = destinationExists ? File.GetAttributes(path) : default;
+                var destinationUnixMode = destinationExists && !OperatingSystem.IsWindows()
+                    ? File.GetUnixFileMode(path)
+                    : default;
 
                 var fileStreamOptions = AsyncFile.WriteOptions;
-                fileStreamOptions.Mode = FileMode.Create;
-                fileStreamOptions.Options = FileOptions.WriteThrough;
+                fileStreamOptions.Mode = FileMode.CreateNew;
+                fileStreamOptions.Options |= FileOptions.WriteThrough;
                 if (source.CanSeek)
                 {
                     fileStreamOptions.PreallocationSize = source.Length;
                 }
 
-                var fs = new FileStream(path, fileStreamOptions);
-                await using (fs.ConfigureAwait(false))
+                try
                 {
-                    await source.CopyToAsync(fs, cancellationToken).ConfigureAwait(false);
-                }
+                    var fs = new FileStream(temporaryPath, fileStreamOptions);
+                    temporaryFileCreated = true;
+                    await using (fs.ConfigureAwait(false))
+                    {
+                        await source.CopyToAsync(fs, cancellationToken).ConfigureAwait(false);
+                    }
 
-                if (_config.Configuration.SaveMetadataHidden)
+                    if (destinationExists && !OperatingSystem.IsWindows())
+                    {
+                        // shortcut: Unix extended ACLs inherit from the parent; copy per-file ACLs if deployments require them.
+                        File.SetUnixFileMode(temporaryPath, destinationUnixMode);
+                    }
+
+                    if (destinationExists)
+                    {
+                        try
+                        {
+                            _fileSystem.SetAttributes(path, false, false);
+                            File.Replace(temporaryPath, path, null);
+                        }
+                        catch
+                        {
+                            try
+                            {
+                                File.SetAttributes(path, destinationAttributes);
+                            }
+                            catch (Exception restoreException)
+                            {
+                                _logger.LogWarning(restoreException, "Unable to restore attributes on image {0} after replacement failed", path);
+                            }
+
+                            throw;
+                        }
+                    }
+                    else
+                    {
+                        File.Move(temporaryPath, path);
+                    }
+
+                    temporaryFileCreated = false;
+                    _fileSystem.SetAttributes(path, false, false);
+
+                    if (_config.Configuration.SaveMetadataHidden)
+                    {
+                        SetHidden(path, true);
+                    }
+                }
+                catch
                 {
-                    SetHidden(path, true);
+                    if (temporaryFileCreated)
+                    {
+                        try
+                        {
+                            File.Delete(temporaryPath);
+                        }
+                        catch (Exception cleanupException)
+                        {
+                            _logger.LogWarning(cleanupException, "Unable to remove temporary image {0}", temporaryPath);
+                        }
+                    }
+
+                    throw;
                 }
             }
             finally

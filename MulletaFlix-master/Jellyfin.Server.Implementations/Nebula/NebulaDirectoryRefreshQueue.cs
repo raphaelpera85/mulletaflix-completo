@@ -17,7 +17,7 @@ internal sealed class NebulaDirectoryRefreshQueue : IAsyncDisposable
     private readonly Func<string, CancellationToken, Task> _refresh;
     private readonly ILogger<NebulaDirectoryRefreshQueue> _logger;
     private readonly TimeSpan _debounce;
-    private readonly TimeSpan _retryBaseDelay;
+    private readonly TimeSpan _retryDelay;
     private readonly SemaphoreSlim _wakeSignal = new(0, 1);
     private readonly CancellationTokenSource _shutdown = new();
     private readonly Task _workerTask;
@@ -28,12 +28,12 @@ internal sealed class NebulaDirectoryRefreshQueue : IAsyncDisposable
         Func<string, CancellationToken, Task> refresh,
         ILogger<NebulaDirectoryRefreshQueue> logger,
         TimeSpan? debounce = null,
-        TimeSpan? retryBaseDelay = null)
+        TimeSpan? retryDelay = null)
     {
         _refresh = refresh;
         _logger = logger;
         _debounce = debounce ?? TimeSpan.FromMilliseconds(750);
-        _retryBaseDelay = retryBaseDelay ?? TimeSpan.FromSeconds(5);
+        _retryDelay = retryDelay ?? TimeSpan.FromSeconds(30);
         _workerTask = ProcessQueueAsync();
     }
 
@@ -133,7 +133,22 @@ internal sealed class NebulaDirectoryRefreshQueue : IAsyncDisposable
                 catch (Exception ex)
                 {
                     _logger.LogWarning(ex, "Falha ao atualizar cache rclone da pasta virtual {Directory}.", directory);
-                    ScheduleRetry(directory, attempt + 1);
+                    lock (_lock)
+                    {
+                        if (!_disposed)
+                        {
+                            _pendingDirectories[directory] = DateTimeOffset.UtcNow + _retryDelay;
+                        }
+                    }
+
+                    try
+                    {
+                        _wakeSignal.Release();
+                    }
+                    catch (SemaphoreFullException)
+                    {
+                        // The worker already has a pending wake-up.
+                    }
                 }
             }
         }
